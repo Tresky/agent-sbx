@@ -34,13 +34,14 @@ path, a git URL, or a name that `sbx projects` lists.
 | `sbx autostart <name>` | the sandbox and its sidecar start at host boot, and the Claude Code sessions live in it are resumed after one. Nothing running is restarted. See [After a host reboot](usage.md#after-a-host-reboot). |
 | `sbx autostart <name> --status` | whether it starts at boot, the sessions it would resume, and the last resume |
 | `sbx autostart <name> --off` | no start at boot, no resume |
-| `sbx fork <name> <new-name> [--ttl DAYS] [--cores N] [--memory MB] [--keep-snapshot] [--no-claude] [--no-herdr]` | a second copy of a running agent sandbox: its disk as it is now, a new sidecar on a VLAN of its own, new credentials, no claude.ai login. The original keeps running: sbx takes a snapshot of it, copies from that, and removes the snapshot (`--keep-snapshot` keeps it). |
+| `sbx fork <name> <new-name> [--ttl DAYS] [--cores N] [--memory MB] [--keep-snapshot] [--no-claude] [--backend NAMES] [--no-herdr]` | a second copy of a running agent sandbox: its disk as it is now, a new sidecar on a VLAN of its own, new credentials, no claude.ai login. The original keeps running: sbx takes a snapshot of it, copies from that, and removes the snapshot (`--keep-snapshot` keeps it). `--backend` and `--no-herdr` work as on `sbx new`. |
 | `sbx extend <name> --days N` | sets the expiry N days after today or after the current expiry, whichever is later. A sandbox with no expiry gets one. |
 | `sbx extend <name> --never` | removes the expiry: `sbx gc` never removes the sandbox |
 | `sbx rm <name> [-y]` | destroys the sandbox, its sidecar and their snapshots, and withdraws its previews |
 | `sbx gc [-y]` | destroys each expired sandbox, each sidecar whose sandbox is gone, and each preview tunnel whose sandbox is gone, after a confirmation |
-| `sbx herdr <name> [--attach]` | adds the sandbox to the herdr sidebar. `--attach` opens one full herdr window on it. |
-| `sbx layout <name> [--replace] [--no-run]` | builds the project's `.sandbox/herdr.toml` panes in the sandbox. `--replace` closes the tab of the same name first. `--no-run` types each command and does not start it. |
+| `sbx herdr <name> [--attach\|--off]` | adds the sandbox to the herdr sidebar. `--attach` opens one full herdr window on it. `--off` takes it out of the sidebar. |
+| `sbx rex <name> [--off]` | adds the sandbox to your Rex hosts, as `sbx-<name>` at `ssh://sbx-<name>`. The sandbox must run, and its template needs the `rex` component. `--off` takes it out. |
+| `sbx layout <name> [--replace] [--no-run] [--backend NAMES]` | builds the project's `.sandbox/herdr.toml` panes: a tab in herdr, a session of the same name in Rex. The default is each app that has the sandbox; `--backend` names the apps. `--replace` closes the tab or kills the session of the same name first. `--no-run` types each command and does not start it. |
 | `sbx gpu status` | which sandbox holds the GPU |
 | `sbx gpu attach <name>` | moves the GPU to the sandbox, and restarts it |
 | `sbx gpu detach <name>` | takes the GPU from the sandbox, and restarts it |
@@ -63,7 +64,8 @@ Options of `sbx new`:
 | `--disk GB` | grow the disk to this size |
 | `--ttl DAYS` | days until the sandbox expires. The default is no expiry (an agent sandbox: `agent_ttl_days`). `0` means no expiry. |
 | `--gpu` | give this sandbox the host GPU |
-| `--no-herdr` | do not add the sandbox to the herdr sidebar |
+| `--backend NAMES` | the terminal apps that the sandbox joins: `herdr`, `rex`, `herdr,rex`, or `none`. Repeatable. The default is `backends` in `config.toml`. |
+| `--no-herdr` | leave herdr out of the apps that the sandbox joins |
 | `--no-claude` | do not send the Claude token |
 | `--no-remote-control` | no Claude Remote Control server (personal only) |
 | `--remote-control-mode MODE` | the permission mode of the Remote Control sessions |
@@ -127,6 +129,9 @@ sbx reads three layers. A later layer wins.
 3. `~/.config/sbx/config.toml`: this Mac's own settings. `SBX_CONFIG_DIR`
    names a different directory.
 
+`SBX_REX_COMMAND` names the `rex` CLI. sbx otherwise looks on the PATH, then
+in `/Applications/Rex.app`. Set and empty, it means that this Mac has no Rex.
+
 The secrets are not in any layer: see [the secret store](#the-secret-store).
 
 The host scripts read layers 1 and 2 only. A shared key (the column "Mac key"
@@ -182,6 +187,7 @@ layer 2: sbx stops with an error.
 | `cores` | `8` | the cores of a new sandbox |
 | `memory_mb` | `6144` | the memory of a new sandbox |
 | `agent_ttl_days` | `0` | the days until a new agent sandbox or a fork expires. `0` = no expiry. |
+| `backends` | `["herdr"]` | the terminal apps on this Mac that each new sandbox joins: `["herdr"]`, `["rex"]`, `["herdr", "rex"]`, or `[]`. `--backend` overrides it for one sandbox. |
 | `git_token_command` | | a command that prints a git token for EVERY project. Prefer one token per project. |
 | `git_token_host` | `github.com` | the host of that token |
 | `git_author_name` | | the name on commits in a new sandbox. Empty: `git config user.name` on your machine, in the project's checkout when there is one. |
@@ -232,6 +238,7 @@ component as `SBX_RUBY_VERSIONS`.
 | `[postgres]` | `version`, `postgis` | `18`, `true` | the PostgreSQL major version from apt.postgresql.org, and whether PostGIS 3 comes with it |
 | `[mise]` | `tools` | `[]` | what `mise use --global` installs in the template, such as `["python@3.13", "node@24"]` |
 | `[odin]` | `version`, `wgpu_version`, `premake_version` | see `template/components/odin.sh` | the Odin, wgpu-native and premake releases |
+| `[rex]` | `channel` | `stable` | the Rex release channel: `stable`, `preview` or `snapshot` |
 
 `rails`, `gis`, `media` and `sidecar` take no settings. `ruby` needs `mise` before it in the list, and `rails` needs `ruby`.
 

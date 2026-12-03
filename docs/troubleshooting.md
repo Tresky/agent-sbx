@@ -59,6 +59,9 @@ The tables below list the problems that `sbx doctor` does not explain.
 | an agent sandbox cannot clone a private repository | the project has no git token, or the token misses a repository | `sbx git-token <project>`; it checks each repository |
 | `<input>: pass --with <input> or --without <input>` | an agent sandbox needs a decision for each input | `sbx inputs <project>` lists them; pass one option for each |
 | herdr hangs, or `could not add ... to herdr` | herdr waited for an answer | the sandbox works; run `sbx herdr <name>` again |
+| `sbx-<name> has no rex` | the sandbox's template has no `rex` component | add `"rex"` to `components` in the definition, `sbx template rebuild <template>`, then a new sandbox |
+| `Rex is not installed on this Mac` | sbx found no `rex` on the PATH and no `/Applications/Rex.app` | install the Rex app, or set `SBX_REX_COMMAND` to its CLI |
+| `could not add ... to Rex` | the Rex app or its home server did not answer | the sandbox works; run `sbx rex <name>` again |
 | `Every agent sandbox needs a sidecar` | the `sidecar` template is not built | `sbx template rebuild sidecar` |
 | `git commit` says `Please tell me who you are` | the sandbox has no git author | see [the git author](usage.md#the-git-author) |
 | git `Authentication failed` in an agent sandbox, and an empty `~/.git-credentials` | a sidecar from before the proxy's 401 named Basic auth: git asked empty-handed twice and deleted the placeholder. Or the token misses the repository, or changed after `sbx new` | a new token: `sbx git-token <project> --push <name>`, no new sandbox needed. An old sidecar: `sbx template rebuild sidecar`, then make the sandbox again. The sidecar's log: `sbx ssh <name> --sidecar -- sudo journalctl -u sbx-sidecar` (look for `-> 401`) |

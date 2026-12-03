@@ -21,6 +21,10 @@ rebuild):
   the Remote Control server (remotecontrol.UNSET_ENV); without it, it runs
   through the sidecar's proxy as a `claude` in a terminal does.
 
+A session that ran in a Rex pane (REX_BLOCK in its environment) is not
+resumed here: Rex resumes Claude Code in that pane by itself when its server
+restores the session, and a second `claude --resume` of it would race that.
+
 The resumer's unit stays active after it ran (RemainAfterExit), so systemd
 does not kill the tmux server it started; its own socket keeps it out of the
 Remote Control server's tmux, whose restart would take it down.
@@ -57,6 +61,16 @@ def start_time(pid):
     return data.rsplit(")", 1)[1].split()[19]
 
 
+def in_rex(pid, proc="/proc"):
+    # Rex sets REX_BLOCK in each of its terminals, and its server resumes a
+    # Claude Code session there by itself when it restores the session.
+    try:
+        with open(f"{proc}/{pid}/environ", "rb") as fh:
+            return any(v.startswith(b"REX_BLOCK=") for v in fh.read().split(b"\0"))
+    except OSError:
+        return False
+
+
 def live_sessions(root=None):
     out = {}
     for path in sorted(glob.glob(os.path.join(root or HOME, ".claude/sessions/*.json"))):
@@ -71,7 +85,7 @@ def live_sessions(root=None):
         if start_time(pid) != str(d.get("procStart")):
             continue
         out[sid] = {"sessionId": sid, "cwd": d.get("cwd") or HOME, "name": d.get("name") or "",
-                    "remote": bool(d.get("bridgeSessionId"))}
+                    "remote": bool(d.get("bridgeSessionId")), "rex": in_rex(pid)}
     return [out[k] for k in sorted(out)]
 '''
 
@@ -171,6 +185,10 @@ if __name__ == "__main__":
     for entry in wanted:
         if entry["sessionId"] in live:
             log(f"{{entry['sessionId']}} is live already")
+            continue
+        if entry.get("rex"):
+            # A second `claude --resume` of the same session would race Rex's own.
+            log(f"{{entry['sessionId']}} ran in a Rex pane; Rex resumes it there")
             continue
         tmux_name = "resume-" + entry["sessionId"][:8]
         cmd = command(entry, remote, perm)

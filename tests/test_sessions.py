@@ -47,6 +47,16 @@ class LivenessTest(unittest.TestCase):
         self.assertTrue(live[0]["remote"])
         self.assertEqual(live[0]["cwd"], str(self.home / "code" / "app"))
 
+    def test_a_process_in_a_rex_terminal_is_marked(self):
+        # A fake /proc: REX_BLOCK among the variables marks a Rex terminal; a
+        # name that only starts the same, or a missing process, does not.
+        proc = self.home / "proc"
+        for pid, env in ((10, b"HOME=/h\0REX_BLOCK=block:abc\0TERM=xterm\0"), (11, b"REX_BLOCKS=x\0HOME=/h\0")):
+            (proc / str(pid)).mkdir(parents=True)
+            (proc / str(pid) / "environ").write_bytes(env)
+        in_rex = self.ns["in_rex"]
+        self.assertEqual([in_rex(10, str(proc)), in_rex(11, str(proc)), in_rex(12, str(proc))], [True, False, False])
+
 
 class ProgramsTest(unittest.TestCase):
     """The two programs, run for real against a temporary HOME."""
@@ -102,6 +112,17 @@ class ProgramsTest(unittest.TestCase):
             self.assertIn(f"-u {var}", cmd)
         self.assertIn("--permission-mode acceptEdits", cmd)
         self.assertIn("live already", (self.home / sessions.RESUME_LOG).read_text())
+
+    def test_a_session_from_a_rex_pane_is_left_to_rex(self):
+        state = self.home / sessions.STATE_FILE
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps([{"sessionId": "rex-4444", "cwd": str(self.home), "name": "", "remote": False,
+                                      "rex": True},
+                                     {"sessionId": "term-5555", "cwd": str(self.home), "name": "", "remote": False}]))
+        self.run_prog("sbx-claude-resume", logged_in=False)
+        calls = self.tmux_log.read_text().split("----\n")[:-1]
+        self.assertEqual([c.splitlines()[-1] for c in calls], ["claude --resume term-5555"])
+        self.assertIn("rex-4444 ran in a Rex pane", (self.home / sessions.RESUME_LOG).read_text())
 
     def test_without_the_full_login_it_resumes_in_a_terminal(self):
         self.write_state("gone-3333")

@@ -98,6 +98,7 @@ class NewTest(unittest.TestCase):
         self.more_resources = []  # more built templates, for the template choice
         self.keychain = {}  # service -> value, for what a test stores
         self.clone_fails = set()  # the repositories whose clone fails in the VM
+        self.no_rex = False  # True: the sandbox has no rex binary (a template without the component)
         self.patches = [mock.patch.dict(os.environ, {"SBX_CONFIG_DIR": str(home)}),
                         mock.patch("sbxlib.cli.resolves", return_value=True),
                         mock.patch("sbxlib.cli.dns_has", return_value=True),
@@ -126,6 +127,8 @@ class NewTest(unittest.TestCase):
                 return Result(0, self.keychain[args[args.index("-s") + 1]] + "\n")
             if args[0] == "ssh" and "git clone" in args[-1] and any(f"code/{n}" in args[-1] for n in self.clone_fails):
                 return Result(128, "", "fatal: unable to access: The requested URL returned error: 403")
+            if args[0] == "ssh" and "command -v rex" in args[-1] and self.no_rex:
+                return Result(1)
             if args[0] == "ssh" and "-T" in args:  # the GitHub probe with the agent alone
                 return Result(1, "", "Hi me! You've successfully authenticated, but GitHub does not provide shell access.")
             if args[0] == "ssh-add":
@@ -610,6 +613,77 @@ class NewTest(unittest.TestCase):
         code, events, _ = self.run_new("h2", "--no-herdr")
         self.assertEqual(code, 0)
         self.assertFalse([e for e in events if e[0] == "cmd" and e[1].startswith("herdr machine add")])
+
+    def test_new_joins_the_backends_it_is_given(self):
+        def joined(events):
+            return [e[1] for e in events if e[0] == "cmd" and e[1].startswith(("herdr machine add", "rex hosts add"))]
+
+        herdr, rex = "herdr machine add sbx-{0} --label sbx-{0}", "rex hosts add sbx-{0} ssh://sbx-{0}"
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            for name, argv, want in (("b1", [], [herdr]),                 # the default: herdr alone
+                                     ("b2", ["--backend", "rex"], [rex]),
+                                     ("b3", ["--backend", "herdr,rex"], [herdr, rex]),
+                                     ("b4", ["--backend", "rex", "--backend", "herdr"], [herdr, rex]),
+                                     ("b5", ["--backend", "none"], [])):
+                with self.subTest(argv=argv):
+                    code, events, _ = self.run_new(name, *argv)
+                    self.assertEqual((code, joined(events)), (0, [w.format(name) for w in want]))
+            Path(os.environ["SBX_CONFIG_DIR"], "config.toml").write_text('backends = ["herdr", "rex"]\n')
+            for name, argv, want in (("b6", [], [herdr, rex]),             # config.toml's set
+                                     ("b7", ["--no-herdr"], [rex]),
+                                     ("b8", ["--backend", "herdr"], [herdr])):
+                with self.subTest(config="both", argv=argv):
+                    code, events, _ = self.run_new(name, *argv)
+                    self.assertEqual((code, joined(events)), (0, [w.format(name) for w in want]))
+
+    def test_an_unknown_backend_makes_no_vm(self):
+        code, events, _ = self.run_new("b9", "--backend", "tmux")
+        self.assertEqual(code, 1)
+        self.assertFalse([e for e in events if e[0] == "api"])
+
+    def test_a_sandbox_without_rex_is_not_put_in_rex(self):
+        self.no_rex = True
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            code, events, _ = self.run_new("b10", "--backend", "herdr,rex")
+        self.assertEqual(code, 0, "the sandbox is complete; Rex is a convenience")
+        self.assertFalse([e for e in events if e[0] == "cmd" and e[1].startswith("rex hosts add")])
+        self.assertTrue([e for e in events if e[0] == "cmd" and e[1].startswith("herdr machine add")])
+
+    def test_rm_takes_the_sandbox_out_of_both_apps(self):
+        events = []
+        api = FakeApi(events, existing=["sbx-old"])
+
+        def responder(args, data):
+            events.append(("cmd", " ".join(args)))
+            if args[:3] == ["herdr", "machine", "list"]:
+                return '[{"id": "abc123", "label": "sbx-old", "target": "sbx-old"}]'
+            if args[:3] == ["rex", "hosts", "list"]:
+                return '{"hosts": [{"host": {"label": "sbx-old"}}, {"host": {"label": "other"}}]}'
+            return ""
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            self.assertEqual(cli.main(["rm", "old", "-y"], runner=Runner(responder=responder), api=api), 0)
+        self.assertIn(("cmd", "herdr machine remove abc123"), events)
+        self.assertIn(("cmd", "rex hosts remove sbx-old"), events)
+        self.assertNotIn(("cmd", "rex hosts remove other"), events)
+
+    def test_the_rex_command_adds_and_takes_out(self):
+        events, hosts = [], []
+        api = FakeApi(events, existing=["sbx-old"])
+
+        def responder(args, data):
+            events.append(("cmd", " ".join(args)))
+            if args[:3] == ["rex", "hosts", "list"]:
+                return '{"hosts": [%s]}' % ",".join('{"host": {"label": "%s"}}' % h for h in hosts)
+            if args[:3] == ["rex", "hosts", "add"]:
+                hosts.append(args[3])
+            return ""
+        with mock.patch("sbxlib.rex.command", return_value="rex"), mock.patch("sbxlib.cli._need_ssh_include"):
+            run = Runner(responder=responder)
+            self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
+            self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
+            self.assertEqual(cli.main(["rex", "old", "--off"], runner=run, api=api), 0)
+        self.assertEqual([e[1] for e in events if e[0] == "cmd" and e[1].startswith(("rex hosts add", "rex hosts remove"))],
+                         ["rex hosts add sbx-old ssh://sbx-old", "rex hosts remove sbx-old"], "added once, then out")
 
     def test_a_herdr_timeout_does_not_fail_the_sandbox(self):
         from sbxlib.run import CommandError

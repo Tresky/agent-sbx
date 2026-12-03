@@ -283,9 +283,11 @@ dependency again and needs the token.
 ## The pane layout (`herdr.toml`)
 
 A project may carry `.sandbox/herdr.toml`: a grid of rows, each row a list of
-cells, each cell one pane or a stack of panes. `sbx new` builds the grid in the
-sandbox's herdr after the recipe and starts each pane's command, so the
-servers run when you open the sandbox. `sbx layout <name>` builds it again.
+cells, each cell one pane or a stack of panes. `sbx new` builds the grid after
+the recipe, in each terminal app that the sandbox joins, and starts each
+pane's command. The servers then run when you open the sandbox. In herdr the
+grid is a tab; in Rex it is a session with the name of `tab`. `sbx layout
+<name>` builds it again.
 
 ```toml
 tab = "myapp"

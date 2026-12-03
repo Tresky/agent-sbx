@@ -72,8 +72,15 @@ def mac_checks(cfg: Config, runner: Runner) -> list[Check]:
                else Check("ok", "config.toml", str(conf)))
     out += _key_checks(cfg, runner)
     out.append(Check("ok", "~/.ssh/config Include") if cli._has_ssh_include()
-               else Check("WARN", "~/.ssh/config Include", "missing: `ssh sbx-<name>` and herdr do not work. "
+               else Check("WARN", "~/.ssh/config Include", "missing: `ssh sbx-<name>`, herdr and Rex do not work. "
                                                           "Run `sbx setup --local-only`"))
+    from . import backends as backends_mod
+    for name in cfg.backends:
+        title = backends_mod.TITLE[name]
+        out.append(Check("ok", f"backend {name}") if backends_mod.MODULES[name].available()
+                   else Check("WARN", f"backend {name}", f"{title} is not installed on this Mac, so new sandboxes "
+                                                         f"do not join it. Install it, or take {name} out of "
+                                                         "backends in config.toml"))
     if shutil.which("mkcert") is None:
         out.append(Check("WARN", "mkcert", "not installed: sandboxes serve http:// only. `brew install mkcert`"))
     elif not cli._mkcert_root(runner):
@@ -204,7 +211,7 @@ def isolation_checks(cfg: Config, runner: Runner, api=None) -> list[Check]:
     out = []
     try:
         for profile, name in boxes.items():
-            argv = ["new", name, "--profile", profile, "--no-herdr", "--no-claude", "--ttl", "1"]
+            argv = ["new", name, "--profile", profile, "--backend", "none", "--no-claude", "--ttl", "1"]
             argv += ["--no-remote-control"] if profile == "personal" else []
             if cli.main(argv, runner=runner, api=api) != 0:
                 return out + [Check("FAIL", "isolation", f"`sbx new {name}` failed")]

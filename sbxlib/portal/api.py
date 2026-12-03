@@ -27,7 +27,8 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import claudetoken, cli, doctor, gittoken, herdr as herdr_mod, names, remotecontrol, secretstore
+from .. import backends as backends_mod, claudetoken, cli, doctor, gittoken, herdr as herdr_mod, names, \
+    remotecontrol, rex as rex_mod, secretstore
 from .. import projects as projects_mod
 from .. import templates as templates_mod
 from ..config import (_ENV_MAP, DEFAULTS_ENV, REPO_ROOT, Config, ConfigError, load as load_config,
@@ -229,7 +230,8 @@ def overview(ctx: Context, req) -> dict:
                 "jobs": [j.summary() for j in ctx.jobs.all()[:8]], "errors": {}}
     out["config"] = {"pve_api": cfg.pve_api, "domain": cfg.domain, "default_profile": cfg.default_profile,
                      "default_template": cfg.default_template, "agent_ttl_days": cfg.agent_ttl_days,
-                     "cores": cfg.cores, "memory_mb": cfg.memory_mb, "gpu_mapping": cfg.gpu_mapping}
+                     "cores": cfg.cores, "memory_mb": cfg.memory_mb, "gpu_mapping": cfg.gpu_mapping,
+                     "backends": cfg.backends}
     out["checks"] = [dataclasses.asdict(c) for c in doctor.mac_checks(cfg, ctx.runner)]
     boxes, built = [], {}
     try:
@@ -248,6 +250,7 @@ def overview(ctx: Context, req) -> dict:
     out["projects"] = len(projects_mod.load())
     out["jobs"] = [j.summary() for j in ctx.jobs.all()[:8]]
     out["herdr"] = herdr_mod.available()
+    out["rex"] = rex_mod.available()
     return out
 
 
@@ -291,6 +294,7 @@ def sandbox(ctx: Context, req, name: str) -> dict:
     out["remote_control_allowed"] = box.profile == remotecontrol.ALLOWED_PROFILE
     out["gpu_mapping"] = cfg.gpu_mapping
     out["herdr"] = herdr_mod.available()
+    out["rex"] = rex_mod.available()
     out["running_job"] = next((j.summary() for j in ctx.jobs.running() if j.target == f"sandbox:{box.hostname}"), None)
     return out
 
@@ -512,15 +516,27 @@ def destroy(ctx: Context, req, name: str) -> dict:
 
 
 def herdr_add(ctx: Context, req, name: str) -> dict:
+    return _backend_job(ctx, req, name, "herdr")
+
+
+def rex_add(ctx: Context, req, name: str) -> dict:
+    return _backend_job(ctx, req, name, "rex")
+
+
+def _backend_job(ctx: Context, req, name: str, backend: str) -> dict:
+    """`sbx herdr|rex <name>`, or with {"off": true} its --off: in or out of one app."""
     box = _box(ctx, name)
-    return _job(ctx.jobs.run_sbx(["herdr", box.hostname[4:]], f"Add {box.hostname} to herdr", f"sandbox:{box.hostname}"))
+    off = bool(req.body.get("off"))
+    title = f"{'Take' if off else 'Add'} {box.hostname} {'out of' if off else 'to'} {backends_mod.TITLE[backend]}"
+    return _job(ctx.jobs.run_sbx([backend, box.hostname[4:]] + (["--off"] if off else []), title,
+                                 f"sandbox:{box.hostname}"))
 
 
 def layout(ctx: Context, req, name: str) -> dict:
     box = _box(ctx, name)
     args = ["layout", box.hostname[4:]] + (["--replace"] if req.body.get("replace") else []) \
         + (["--no-run"] if req.body.get("no_run") else [])
-    return _job(ctx.jobs.run_sbx(args, f"Build the herdr panes of {box.hostname}", f"sandbox:{box.hostname}"))
+    return _job(ctx.jobs.run_sbx(args, f"Build the panes of {box.hostname}", f"sandbox:{box.hostname}"))
 
 
 def gpu(ctx: Context, req, name: str) -> dict:
@@ -567,6 +583,16 @@ def new_sandbox(ctx: Context, req) -> dict:
         value = _int(b, key, low, high)
         if value is not None:
             args.append(f"{flag}={value}")
+    if "backends" in b:
+        # The apps this sandbox joins, said in full: a list of names, [] for none.
+        chosen = b["backends"]
+        if not isinstance(chosen, list) or not all(isinstance(n, str) for n in chosen):
+            raise bad("backends must be a list of names")
+        try:
+            chosen = backends_mod.parse(chosen) if chosen else []
+        except ValueError as exc:
+            raise bad(str(exc)) from None
+        args.append(f"--backend={','.join(chosen) or 'none'}")
     for key in ("gpu", "no_herdr", "no_claude", "no_remote_control"):
         if b.get(key):
             args.append("--" + key.replace("_", "-"))
@@ -1238,6 +1264,7 @@ ROUTES = [
     ("DELETE", rf"/api/sandboxes/{_N}/snapshots/(?P<label>[A-Za-z0-9_-]+)", snapshot_delete),
     ("POST", rf"/api/sandboxes/{_N}/expiry", expiry),
     ("POST", rf"/api/sandboxes/{_N}/herdr", herdr_add),
+    ("POST", rf"/api/sandboxes/{_N}/rex", rex_add),
     ("POST", rf"/api/sandboxes/{_N}/layout", layout),
     ("POST", rf"/api/sandboxes/{_N}/gpu", gpu),
     ("GET", rf"/api/sandboxes/{_N}/remote-control", rc_status),

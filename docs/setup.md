@@ -14,7 +14,8 @@ to a first agent sandbox.
   machine works too: see [A Linux machine instead of a Mac](#a-linux-machine-instead-of-a-mac).
 - A Tailscale tailnet where you are an admin. You change its policy and its DNS.
 - Optional: `mkcert` (`brew install mkcert`) for https in each sandbox, and
-  `herdr` for the sidebar.
+  `herdr` or the Rex app, or both, for the terminal
+  ([usage.md](usage.md#herdr-and-rex)).
 - Optional: 1Password and its CLI `op` (2.20.0 or later), to keep the sandbox SSH key in
   1Password instead of a file ([step 7](#7-your-mac)). Install `op` from
   <https://developer.1password.com/docs/cli/get-started/>, and turn on

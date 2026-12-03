@@ -1,20 +1,22 @@
-"""A project's pane layout, built in the sandbox's herdr from the Mac.
+"""A project's pane layout, built in the sandbox's herdr or Rex from the Mac.
 
 A project may carry `.sandbox/herdr.toml`: a grid of rows, each row a list of
 cells, a cell one pane or a stack of panes. `sbx new` builds it after the
 recipe, `sbx layout <name>` builds it again. The build runs on the Mac and
-drives the sandbox's own herdr server through `herdr --machine sbx-<name>`,
-which needs no open window: the panes are there when the sandbox is picked in
-the sidebar.
+drives the sandbox's own server, which needs no open window: the panes are
+there when the sandbox is picked in the app. Two drivers speak to the two
+apps, `Herdr` (`herdr --machine sbx-<name>`) and `Rex` (`rex -S sbx-<name>`);
+`build` and `check` are the same for both.
 
 Why not the herdr-spreader plugin: it splits each pane from the one made just
 before it, so a row with a 50 | 25 | 25 split above a row with four columns
-cannot be made. herdr's pane API splits ANY pane, and `pane layout` reports
-every pane's rectangle, so the grid is both exact and checkable.
+cannot be made. Both pane APIs split ANY pane, and both report every pane's
+rectangle, so the grid is both exact and checkable.
 
-`--ratio` on `pane split` is the share the ORIGINAL pane keeps (0.25 on a
-`down` split leaves the top pane a quarter of the height). Every split here
-is computed from that.
+`build` gives each split the share that the ORIGINAL pane keeps (0.25 on a
+`down` split leaves the top pane a quarter of the height); every split is
+computed from that. herdr's `--ratio` takes that share as it is. Rex's
+`--ratio` is the NEW block's share in whole percents, so its driver converts.
 
 Trust: the file is read from the clone in the sandbox and its commands run in
 the sandbox, in panes, as the recipe does. Nothing in it runs on the Mac.
@@ -172,10 +174,50 @@ def parse(text: str) -> Layout:
 # --- the build ---------------------------------------------------------------
 
 class Herdr:
-    """`herdr --machine <label>` on the Mac. Every call returns the JSON result."""
+    """`herdr --machine <label>` on the Mac. Every call returns the JSON result.
+    The layout is one tab in the sandbox's focused workspace."""
+
+    title = "herdr"
+    tab_kind = "tab"
 
     def __init__(self, runner: Runner, machine: str):
         self.runner, self.machine = runner, machine
+
+    def open_tab(self, label: str, cwd: str, replace: bool) -> str:
+        """Closes a tab of the same name (with replace), makes the tab; returns its root pane."""
+        ws = self.call("workspace", "list")["workspaces"]
+        if not ws:
+            raise LayoutError("the sandbox's herdr has no workspace")
+        workspace = next((w for w in ws if w.get("focused")), ws[0])["workspace_id"]
+        for t in self.call("tab", "list", "--workspace", workspace).get("tabs", []):
+            if t.get("label") == label:
+                if not replace:
+                    raise LayoutError(f"herdr already has a tab '{label}' in this sandbox; --replace closes it first")
+                self.call("tab", "close", t["tab_id"])
+        made = self.call("tab", "create", "--workspace", workspace, "--label", label, "--cwd", cwd, "--no-focus")
+        return made["root_pane"]["pane_id"]
+
+    def split(self, pane: str, direction: str, keep: float, cwd: str) -> str:
+        return self.call("pane", "split", pane, "--direction", direction, "--ratio", f"{keep:.4f}",
+                         "--cwd", cwd, "--no-focus")["pane"]["pane_id"]
+
+    def rename(self, pane: str, name: str) -> None:
+        self.call("pane", "rename", pane, name)
+
+    def run(self, pane: str, command: str) -> None:
+        self.call("pane", "run", pane, command)
+
+    def type(self, pane: str, command: str) -> None:
+        self.call("pane", "send-text", pane, command)
+
+    def rects(self, pane: str) -> tuple[dict[str, tuple[float, float, float, float]], float]:
+        """Each pane's (x, y, w, h) as fractions of the tab, and the tolerance."""
+        lay = self.call("pane", "layout", "--pane", pane)["layout"]
+        width, height = lay["area"]["width"], lay["area"]["height"]
+        rects = {p["pane_id"]: (p["rect"]["x"] / width, p["rect"]["y"] / height,
+                                p["rect"]["width"] / width, p["rect"]["height"] / height) for p in lay["panes"]}
+        # One cell of rounding per edge, and the split bars, over a small default area.
+        return rects, max(0.03, 2.5 / min(width, height))
 
     def call(self, *args: str) -> dict:
         argv = ["herdr", "--machine", self.machine, *args]
@@ -194,11 +236,99 @@ class Herdr:
             raise LayoutError(f"herdr {' '.join(args[:2])}: no JSON result") from None
 
 
+class Rex:
+    """`rex -S <host label>` on the Mac: the sandbox's own Rex server, over SSH.
+    The layout is a session of its own, named after the tab, with one window
+    of that name; --replace kills that session first. Rex has a tab of a
+    session ("window") too, but a session of its own gives --replace one
+    thing to remove, and leaves the sandbox's other sessions alone."""
+
+    title = "Rex"
+    tab_kind = "session"
+
+    def __init__(self, runner: Runner, command: str, server: str):
+        self.runner, self.command, self.server = runner, command, server
+        self.session = self.window = ""
+
+    def call(self, *args: str, text: str = ""):
+        # The first call over SSH may start the sandbox's Rex server: more
+        # than the 10 s that Rex allows a request by default.
+        argv = [self.command, "-S", self.server, "--timeout", "60s", *args]
+        try:
+            done = self.runner.run(argv, input=text.encode(), check=False, timeout=120)
+        except CommandError as exc:
+            raise LayoutError(f"Rex did not answer: {exc}") from None
+        if done.code != 0:
+            lines = (done.stderr or done.stdout).strip().splitlines()
+            raise LayoutError(f"rex {' '.join(args[:2])} failed: {lines[-1] if lines else done.code}")
+        if not done.stdout.strip():
+            return {}       # `block rename`, `send`, `send-key` and `kill` answer with text or nothing
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            raise LayoutError(f"rex {' '.join(args[:2])}: no JSON result") from None
+
+    def open_tab(self, label: str, cwd: str, replace: bool) -> str:
+        listed = self.call("ls", "--json")
+        sessions = listed.get("sessions") if isinstance(listed, dict) else None
+        for s in sessions or []:
+            if isinstance(s, dict) and s.get("label") == label:
+                if not replace:
+                    raise LayoutError(f"Rex already has a session '{label}' in this sandbox; --replace kills it first")
+                self.call("kill", s["session_id"])
+        made = self.call("new", label, "--window", label, "--cwd", cwd, "--json")
+        try:
+            self.session = made["session_id"]
+            window = made["initial_windows"][0]
+            self.window = window["window_id"]
+            return window["block_ids"][0]
+        except (KeyError, IndexError, TypeError):
+            raise LayoutError("rex new: no session in its answer") from None
+
+    def split(self, pane: str, direction: str, keep: float, cwd: str) -> str:
+        share = min(99, max(1, round((1 - keep) * 100)))
+        made = self.call("split", "-s", self.session, "-b", pane, "--split", "below" if direction == "down" else "right",
+                         "--ratio", str(share), "--cwd", cwd, "--focus=false", "--json")
+        try:
+            return made["block_ids"][0]
+        except (KeyError, IndexError, TypeError):
+            raise LayoutError("rex split: no block in its answer") from None
+
+    def rename(self, pane: str, name: str) -> None:
+        self.call("block", "rename", "-s", self.session, pane, name)
+
+    def type(self, pane: str, command: str) -> None:
+        # On stdin, not as an argument: a command that starts with "-" stays text.
+        self.call("send", "-s", self.session, "-b", pane, text=command)
+
+    def run(self, pane: str, command: str) -> None:
+        self.type(pane, command)
+        self.call("send-key", "-s", self.session, "-b", pane, "enter")
+
+    def rects(self, pane: str) -> tuple[dict[str, tuple[float, float, float, float]], float]:
+        """Rex reports each block's rect as fractions of the window already."""
+        window = self.call("window", "inspect", "-s", self.session, self.window, "--json")
+        rects: dict[str, tuple[float, float, float, float]] = {}
+
+        def walk(node: dict) -> None:
+            if "block_id" in node:
+                rects[node["block_id"]] = tuple(float(v) for v in node["rect"])
+            if split := node.get("split"):
+                walk(split["before"])
+                walk(split["after"])
+
+        for layer in window.get("layers", []):
+            if layer.get("kind") == "tiled" and isinstance(layer.get("layout"), dict):
+                walk(layer["layout"])
+        # Whole percents per split: a little more rounding than herdr's cells.
+        return rects, 0.03
+
+
 def _first_leaf(cell_names: list[list[str]]) -> str:
     return cell_names[0][0]
 
 
-def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bool = False) -> dict[str, str]:
+def build(h: Herdr | Rex, layout: Layout, clone: str, *, run: bool = True, replace: bool = False) -> dict[str, str]:
     """Makes the tab and its panes; returns pane name -> pane id.
 
     The tab gets a root pane; each split makes ONE new pane, whose cwd must
@@ -208,22 +338,11 @@ def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bo
     def cwd(name: str) -> str:
         return posixpath.normpath(posixpath.join(clone, layout.panes[name].cwd))
 
-    ws = h.call("workspace", "list")["workspaces"]
-    if not ws:
-        raise LayoutError("the sandbox's herdr has no workspace")
-    workspace = next((w for w in ws if w.get("focused")), ws[0])["workspace_id"]
-    for t in h.call("tab", "list", "--workspace", workspace).get("tabs", []):
-        if t.get("label") == layout.tab:
-            if not replace:
-                raise LayoutError(f"herdr already has a tab '{layout.tab}' in this sandbox; --replace closes it first")
-            h.call("tab", "close", t["tab_id"])
-
     first = _first_leaf(layout.rows[0].cells)
-    made = h.call("tab", "create", "--workspace", workspace, "--label", layout.tab, "--cwd", cwd(first), "--no-focus")
+    region = h.open_tab(layout.tab, cwd(first), replace)
     ids: dict[str, str] = {}
 
     # Rows: split the remaining area down, top row first.
-    region = made["root_pane"]["pane_id"]
     row_roots: list[str] = []
     remaining = 1.0
     for i, row in enumerate(layout.rows):
@@ -231,8 +350,7 @@ def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bo
         if i == len(layout.rows) - 1:
             break
         below = _first_leaf(layout.rows[i + 1].cells)
-        new = h.call("pane", "split", region, "--direction", "down", "--ratio", f"{row.height / remaining:.4f}",
-                     "--cwd", cwd(below), "--no-focus")["pane"]["pane_id"]
+        new = h.split(region, "down", row.height / remaining, cwd(below))
         remaining -= row.height
         region = new
 
@@ -244,8 +362,7 @@ def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bo
             cell_roots.append(region)
             if j == len(row.cells) - 1:
                 break
-            new = h.call("pane", "split", region, "--direction", "right", "--ratio", f"{width / remaining:.4f}",
-                         "--cwd", cwd(row.cells[j + 1][0]), "--no-focus")["pane"]["pane_id"]
+            new = h.split(region, "right", width / remaining, cwd(row.cells[j + 1][0]))
             remaining -= width
             region = new
         for cell, croot in zip(row.cells, cell_roots):
@@ -254,11 +371,10 @@ def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bo
                 ids[name] = region
                 if k == len(cell) - 1:
                     break
-                region = h.call("pane", "split", region, "--direction", "down", "--ratio", f"{1 / (len(cell) - k):.4f}",
-                                "--cwd", cwd(cell[k + 1]), "--no-focus")["pane"]["pane_id"]
+                region = h.split(region, "down", 1 / (len(cell) - k), cwd(cell[k + 1]))
 
     for name, pid in ids.items():
-        h.call("pane", "rename", pid, name)
+        h.rename(pid, name)
     # The last pane's shell is still starting (zsh loads nvm); a
     # command typed before its prompt is buffered by the pty, but a moment
     # keeps the first screen of every pane tidy.
@@ -268,13 +384,13 @@ def build(h: Herdr, layout: Layout, clone: str, *, run: bool = True, replace: bo
         if not command:
             continue
         if run:
-            h.call("pane", "run", pid, command)
+            h.run(pid, command)
         else:
-            h.call("pane", "send-text", pid, command)
+            h.type(pid, command)
     return ids
 
 
-def check(h: Herdr, layout: Layout, ids: dict[str, str]) -> list[str]:
+def check(h: Herdr | Rex, layout: Layout, ids: dict[str, str]) -> list[str]:
     """Compares each pane's rectangle with the grid; returns the deviations."""
     expected: dict[str, tuple[float, float, float, float]] = {}
     y = 0.0
@@ -285,21 +401,15 @@ def check(h: Herdr, layout: Layout, ids: dict[str, str]) -> list[str]:
                 expected[name] = (x, y + row.height * k / len(cell), w, row.height / len(cell))
             x += w
         y += row.height
-    any_id = next(iter(ids.values()))
-    lay = h.call("pane", "layout", "--pane", any_id)["layout"]
-    area = lay["area"]
-    rects = {p["pane_id"]: p["rect"] for p in lay["panes"]}
+    rects, tol = h.rects(next(iter(ids.values())))
     problems = []
     for name, pid in ids.items():
-        r = rects.get(pid)
-        if r is None:
+        got = rects.get(pid)
+        if got is None:
             problems.append(f"{name}: pane {pid} is not in the layout")
             continue
-        got = (r["x"] / area["width"], r["y"] / area["height"], r["width"] / area["width"], r["height"] / area["height"])
         want = expected[name]
-        # One cell of rounding per edge, and the split bars, over a small default area.
-        tol = 2.5 / min(area["width"], area["height"])
-        if any(abs(g - w) > max(0.03, tol) for g, w in zip(got, want)):
+        if any(abs(g - w) > tol for g, w in zip(got, want)):
             problems.append(f"{name}: at x={got[0]:.2f} y={got[1]:.2f} w={got[2]:.2f} h={got[3]:.2f}, "
                             f"wanted x={want[0]:.2f} y={want[1]:.2f} w={want[2]:.2f} h={want[3]:.2f}")
     return problems

@@ -12,6 +12,8 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULTS_ENV = REPO_ROOT / "host" / "defaults.conf"
 LOCAL_ENV = REPO_ROOT / "host" / "local.conf"
+# The terminal apps that a sandbox can join, in the order sbx adds it (sbxlib/backends.py).
+BACKENDS = ("herdr", "rex")
 
 
 class ConfigError(ValueError):
@@ -96,6 +98,10 @@ class Config:
     # Days until a new agent sandbox or a fork expires. 0: no expiry, as for a
     # personal sandbox. `--ttl DAYS` gives one sandbox an expiry.
     agent_ttl_days: int = 0
+    # The terminal apps on this Mac that each new sandbox joins (sbxlib/backends.py):
+    # "herdr" (its sidebar), "rex" (its hosts), both, or none ([]). `--backend`
+    # on `sbx new` and `sbx fork` overrides it for one sandbox.
+    backends: list[str] = field(default_factory=lambda: ["herdr"])
     # argv list that prints a git token for agent sandboxes. Lives only here,
     # never in a manifest: a manifest must not be able to run a command.
     git_token_command: list[str] = field(default_factory=list)
@@ -253,6 +259,10 @@ def load(config_path: Path | None = None, defaults_path: Path = DEFAULTS_ENV,
                           "that one bridge has; narrow SBX_VMID_MIN/SBX_VMID_MAX in host/local.conf")
     if cfg.sidecar_claude not in ("direct", "proxy"):
         raise ConfigError("sidecar_claude must be 'direct' or 'proxy'")
+    if bad := [b for b in cfg.backends if b not in BACKENDS]:
+        raise ConfigError(f"backends: unknown {', '.join(map(repr, bad))}; use a list of "
+                          f"{' and '.join(map(repr, BACKENDS))}, or [] for none")
+    cfg.backends = [b for b in BACKENDS if b in cfg.backends]
     if not re.fullmatch(r"[1-9][0-9]*h", cfg.preview_session):
         raise ConfigError("preview_session must be a number of hours, e.g. \"336h\"")
     return cfg

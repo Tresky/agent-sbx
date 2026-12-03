@@ -9,8 +9,8 @@ open https://sbx-myapp.sbx.internal:3000
 sbx rm myapp
 ```
 
-Every sandbox appears in your herdr sidebar as it comes up, beside Local and
-the other sandboxes, and leaves it when it is removed.
+Every sandbox appears in your herdr sidebar or your Rex hosts, or both, as
+it comes up, and leaves them when it is removed.
 
 ## Start here
 

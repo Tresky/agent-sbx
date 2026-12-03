@@ -379,18 +379,53 @@ application with the hostname, so a bypass never outlives its preview.
   every tool of the project, and their shims come before nvm's Node and the
   template's Go on the PATH.
 
-### herdr
+### herdr and Rex
 
-When herdr is installed on your Mac, `sbx new` adds each sandbox to the herdr
-sidebar, and `sbx rm` removes it.
+`sbx new` puts each sandbox in the terminal apps that `backends` in
+`~/.config/sbx/config.toml` names. The apps are herdr (its sidebar) and Rex
+(its hosts). A sandbox can be in both. `sbx rm` takes it out of each app that
+has it.
+
+```toml
+backends = ["herdr"]            # the default
+backends = ["rex"]              # Rex only
+backends = ["herdr", "rex"]     # both
+backends = []                   # none
+```
+
+`--backend` overrides the setting for one sandbox:
 
 ```
-sbx herdr lab             add the sandbox to the sidebar again
+sbx new lab --backend rex          Rex only
+sbx new lab --backend herdr,rex    both
+sbx new lab --backend none         neither
+```
+
+To change the apps of a sandbox later:
+
+```
+sbx herdr lab             add the sandbox to the herdr sidebar
 sbx herdr lab --attach    open one full herdr window on this sandbox
-sbx layout lab            build the project's panes again (.sandbox/herdr.toml)
+sbx herdr lab --off       take it out of the herdr sidebar
+sbx rex lab               add the sandbox to your Rex hosts
+sbx rex lab --off         take it out of your Rex hosts
+sbx layout lab            build the project's panes again in each app that has it
 ```
 
-`--no-herdr` on `sbx new` skips the sidebar.
+Rex needs two things:
+
+1. The Rex app on your Mac. sbx finds its CLI inside the app.
+2. The `rex` component in the sandbox's template: add `"rex"` to `components`
+   in its definition, and run `sbx template rebuild <template>`. A sandbox
+   from a template without it is not put in Rex, and sbx says why.
+
+**Warning:** an agent in an agent sandbox can ask the Rex app to act on your
+Mac or phone. Keep Remote Control off in the Rex app on each device
+(Settings > General). [security.md](security.md#the-limits) explains why.
+
+In Rex, the project's panes are a session of their own, with the name of the
+layout's `tab`. A Claude Code session in a Rex pane comes back in that pane
+after a reboot: Rex resumes it, not `sbx autostart`.
 
 ## Claude Code
 
@@ -479,6 +514,10 @@ Control when the sandbox has the full claude.ai login, else in a terminal. A
 session that you ended is not resumed. The resumed sessions run in their own
 tmux server: `sbx ssh lab`, then `tmux -L sbx-resume ls`.
 [architecture.md](architecture.md#claude-code) shows the boot, step by step.
+
+A session that ran in a Rex pane is the exception. Rex resumes it in its pane
+when Rex connects to the sandbox again, so `sbx autostart` leaves it alone.
+`sbx autostart lab --status` marks it.
 
 ## Update a sandbox
 
