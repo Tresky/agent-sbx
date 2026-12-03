@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+from . import backends as backends_mod
 from . import cfsetup
 from . import claudetoken
 from . import doctor
@@ -30,6 +31,7 @@ from . import names
 from . import previews as previews_mod
 from . import projects as projects_mod
 from . import remotecontrol
+from . import rex as rex_mod
 from . import runtime
 from . import secretstore
 from . import sessions as sessions_mod
@@ -201,7 +203,10 @@ def _prepare_mac(cfg: Config, runner: Runner) -> None:
             '# pve_token_command = ["security", "find-generic-password", "-s", "sbx-pve-token", "-w"]\n'
             '# pve_ca_file = "~/.config/sbx/pve-root-ca.crt"\n'
             'default_profile = "agent"\n'
-            'cores = 8\nmemory_mb = 6144\nagent_ttl_days = 3\n'
+            'cores = 8\nmemory_mb = 6144\n'
+            '# A sandbox has no expiry unless `--ttl DAYS` gives it one. To give every\n'
+            '# new agent sandbox an expiry:\n'
+            '# agent_ttl_days = 3\n'
             '# A git token for agent sandboxes of EVERY project. Prefer one token per\n'
             '# project in bindings/<project>.toml, [git]; see docs/projects.md.\n'
             '# git_token_command = ["security", "find-generic-password", "-s", "sbx-git-token", "-w"]\n'
@@ -288,7 +293,7 @@ WHAT IT IS
 TWO PROFILES
   agent      for an AI agent with full permissions. Internet only, through its
              own sidecar VM, which holds its git and Claude tokens. Secrets go
-             in only when you name them. A "clean" snapshot. Expires: {ttl} days.
+             in only when you name them. A "clean" snapshot. {agent_expiry}
   personal   for your own work. Internet and LAN. Your SSH agent for git,
              forwarded for the clones only. No expiry.
 
@@ -300,13 +305,13 @@ A SANDBOX, FROM START TO END
   sbx ssh lab                          a shell        (or: ssh sbx-lab)
   sbx scp lab ./f.txt /home/dev/f.txt  copy a file into it (-r: a directory)
   sbx update lab  /  sbx files lab     sbx's newest files, into it  /  its ~/share in the browser
-  sbx herdr lab                        put it in your herdr sidebar (done by `new` too)
+  sbx herdr lab  /  sbx rex lab        put it in herdr / Rex (`new` does: backends, --backend)
   sbx layout app --replace             the project's .sandbox/herdr.toml panes, again
   sbx remote-control lab               Claude Code Remote Control (agent: --allow-agent)
   sbx claude-token                     sign every sandbox in to your Claude subscription
   sbx snap lab [--ram]  /  sbx rollback lab   a snapshot of it and its sidecar, and back
   sbx publish lab 3000                 a preview of port 3000, behind Cloudflare Access
-  sbx extend lab --days 7              a later expiry (--never: none)
+  sbx extend lab --days 7              give it an expiry, or a later one (sbx new --ttl 7 too)
   sbx autostart lab                    start at host boot, resume its Claude sessions
   sbx rm lab                           destroy it; `sbx gc` destroys expired ones
   sbx list  /  sbx web                 every sandbox  /  the portal, all of sbx in a web page
@@ -359,7 +364,8 @@ WHERE THINGS ARE
 def guide_text(cfg: Config) -> str:
     from .config import REPO_ROOT
     home = str(Path.home())
-    return GUIDE.format(domain=cfg.domain, ttl=cfg.agent_ttl_days, profile=cfg.default_profile,
+    agent_expiry = f"Expires: {cfg.agent_ttl_days} days." if cfg.agent_ttl_days > 0 else "No expiry."
+    return GUIDE.format(domain=cfg.domain, agent_expiry=agent_expiry, profile=cfg.default_profile,
                         user=cfg.vm_user, state=str(state_dir()).replace(home, "~"),
                         docs=str(REPO_ROOT / "docs").replace(home, "~"),
                         gw_ctid=cfg.gw_ctid, gw_host=cfg.gw_hostname, template_pool=cfg.template_pool,
@@ -1675,6 +1681,7 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
         raise InputError("only a sandbox with a sidecar can hold several git tokens; "
                          f"a {profile} sandbox keeps one, in the VM")
     repos = _repo_specs(args.repo)
+    backends = _choose_backends(cfg, args)
     if args.remote_control_mode and profile != remotecontrol.ALLOWED_PROFILE:
         raise InputError(f"--remote-control-mode: Remote Control is not available in an {profile} sandbox")
     if not cfg.ssh_identity_path.exists():
@@ -1801,11 +1808,10 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
             # The pair, as `sbx snap` takes it: a rollback to clean returns both.
             pve.snapshot(node, sc_vmid, "clean")
 
-    if not args.no_herdr:
-        _herdr_add(runner, hostname)
-        if project is not None and code == 0:
-            # After the recipe: the panes start the servers the recipe set up.
-            _layout_build(runner, vm, hostname, project.name)
+    joined = [b for b in backends if _backend_add(runner, vm, hostname, profile, b)]
+    if joined and project is not None and code == 0:
+        # After the recipe: the panes start the servers the recipe set up.
+        _layout_build(runner, vm, hostname, project.name, joined)
     rc_mode = "" if args.no_remote_control else (args.remote_control_mode or _rc_mode(cfg, profile))
     if rc_mode and code == 0:
         try:
@@ -1817,7 +1823,10 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
     print(f"\n{hostname} is up ({profile}, template {template.name}, VM {vmid}"
           + (f", expires {expires}" if expires else "") + ")")
     print(f"  ssh    sbx ssh {args.name}        (or: ssh {hostname})")
-    print(f"  herdr  in your herdr sidebar     (a full window: sbx herdr {args.name} --attach)")
+    if "herdr" in joined:
+        print(f"  herdr  in your herdr sidebar     (a full window: sbx herdr {args.name} --attach)")
+    if "rex" in joined:
+        print("  rex    in your Rex hosts         (open Rex and pick it)")
     print(f"  web    {scheme}://{cfg.fqdn(hostname)}:<port>")
     print(f"  files  {runtime.files_url(cfg, hostname, https)}   (in the sandbox: sbx-share <file>)")
     return 1 if code else 0
@@ -1933,20 +1942,65 @@ def cmd_scp(args, cfg: Config, runner: Runner, api=None) -> int:
     os.execvp("scp", vm.scp_argv(recursive=args.recursive) + ["--", *sources, f"{vm.target}:{dest}"])
 
 
-def _herdr_add(runner: Runner, hostname: str) -> None:
-    """Best effort: put the sandbox in the local herdr's sidebar."""
-    if not herdr_mod.available():
-        return
-    result = herdr_mod.add(runner, hostname)
+REX_AGENT_NOTE = ("an agent in this sandbox can ask the Rex app to act on your Mac or phone. Keep Remote "
+                  "Control off in the Rex app on each device (Settings > General); docs/security.md")
+
+
+def _choose_backends(cfg: Config, args) -> list[str]:
+    try:
+        return backends_mod.choose(cfg.backends, args.backend, args.no_herdr)
+    except ValueError as exc:
+        raise InputError(str(exc)) from None
+
+
+def _rex_in_sandbox(vm: Vm) -> bool:
+    """The Mac's Rex reaches the sandbox's own rex over SSH; the template's `rex` component has it."""
+    try:
+        return vm.run("command -v rex >/dev/null 2>&1", check=False).code == 0
+    except (CommandError, VmError):
+        return False
+
+
+def _rex_missing(hostname: str) -> str:
+    return (f"{hostname} has no rex. Add the rex component to its template's definition and run "
+            "`sbx template rebuild <template>`; a sandbox made after that has it")
+
+
+def _backend_add(runner: Runner, vm: Vm, hostname: str, profile: str, name: str) -> bool:
+    """Best effort: put the sandbox in one terminal app on this Mac. True when it is there."""
+    short = hostname[4:]
+    if name == "herdr":
+        if not herdr_mod.available():
+            return False     # the default set: no herdr on this Mac is no news
+        result = herdr_mod.add(runner, hostname)
+    else:
+        if not rex_mod.available():
+            warn(f"Rex is not installed on this Mac, so {hostname} is not in your Rex hosts")
+            return False
+        if not _rex_in_sandbox(vm):
+            warn(_rex_missing(hostname))
+            return False
+        result = rex_mod.add(runner, hostname)
+    if result not in ("added", "present"):
+        warn(f"could not add {hostname} to {backends_mod.TITLE[name]}: {result}. Try: sbx {name} {short}")
+        return False
     if result == "added":
-        info(f"{hostname} is in your herdr sidebar")
-    elif result != "present":
-        warn(f"could not add {hostname} to herdr: {result}. Try: sbx herdr {hostname[4:]}")
+        info(f"{hostname} is in {backends_mod.WHERE[name]}")
+    if name == "rex" and profile == "agent":
+        warn(REX_AGENT_NOTE)
+    return True
 
 
-def _layout_build(runner: Runner, vm: Vm, hostname: str, project_name: str, *,
+def _layout_driver(runner: Runner, hostname: str, name: str):
+    if name == "herdr":
+        return layout_mod.Herdr(runner, hostname)
+    return layout_mod.Rex(runner, rex_mod.command(), hostname)
+
+
+def _layout_build(runner: Runner, vm: Vm, hostname: str, project_name: str, backends: list[str], *,
                   run: bool = True, replace: bool = False, strict: bool = False) -> bool:
-    """Builds the project's `.sandbox/herdr.toml` panes in the sandbox's herdr.
+    """Builds the project's `.sandbox/herdr.toml` panes in each named app that
+    has the sandbox: a herdr tab, or a Rex session.
 
     Best effort from `sbx new` (strict=False): a layout is a convenience, and
     a failure names its cause and leaves the sandbox up. `sbx layout` is
@@ -1964,24 +2018,34 @@ def _layout_build(runner: Runner, vm: Vm, hostname: str, project_name: str, *,
         if strict:
             raise ConfigError(f"{project_name} has no .sandbox/herdr.toml in the sandbox")
         return False
-    if not herdr_mod.available():
-        return fail("herdr is not installed on this Mac, so the panes were not built")
-    if not herdr_mod.find(runner, hostname):
-        return fail(f"{hostname} is not a herdr machine, so the panes were not built")
-    # herdr takes a remote pane's cwd as given: `~/code/x` opens in `~`.
-    home = vm.run('printf %s "$HOME"').stdout.strip() or "/home/dev"
     try:
         lay = layout_mod.parse(got.stdout)
-        h = layout_mod.Herdr(runner, hostname)
-        ids = layout_mod.build(h, lay, f"{home}/{clone}", run=run, replace=replace)
-        problems = layout_mod.check(h, lay, ids)
     except layout_mod.LayoutError as exc:
-        return fail(f"herdr panes: {exc}")
-    if problems:
-        warn("the herdr panes are not the grid the layout asked for:\n    " + "\n    ".join(problems))
-    info(f"herdr tab '{lay.tab}' with {len(ids)} panes is ready in {hostname}"
-         + ("" if run else "; the commands are typed, not started"))
-    return True
+        return fail(f"the pane layout: {exc}")
+    # Both apps take a remote pane's cwd as given: `~/code/x` opens in `~`.
+    home = vm.run('printf %s "$HOME"').stdout.strip() or "/home/dev"
+    built = False
+    for name in backends:
+        title = backends_mod.TITLE[name]
+        if not backends_mod.MODULES[name].available():
+            fail(f"{title} is not installed on this Mac, so its panes were not built")
+            continue
+        if not backends_mod.MODULES[name].find(runner, hostname):
+            fail(f"{hostname} is not in {backends_mod.WHERE[name]}, so its panes were not built")
+            continue
+        try:
+            h = _layout_driver(runner, hostname, name)
+            ids = layout_mod.build(h, lay, f"{home}/{clone}", run=run, replace=replace)
+            problems = layout_mod.check(h, lay, ids)
+        except layout_mod.LayoutError as exc:
+            fail(f"{title} panes: {exc}")
+            continue
+        if problems:
+            warn(f"the {title} panes are not the grid the layout asked for:\n    " + "\n    ".join(problems))
+        info(f"{title} {h.tab_kind} '{lay.tab}' with {len(ids)} panes is ready in {hostname}"
+             + ("" if run else "; the commands are typed, not started"))
+        built = True
+    return built
 
 
 def cmd_layout(args, cfg: Config, runner: Runner, api=None) -> int:
@@ -1989,20 +2053,41 @@ def cmd_layout(args, cfg: Config, runner: Runner, api=None) -> int:
     box = _pve(cfg, runner, api).require(hostname)
     if not box.project:
         raise ConfigError(f"{hostname} was made without --project, so it has no layout")
-    if not herdr_mod.available():
-        raise ConfigError("herdr is not installed on this Mac")
-    if not herdr_mod.find(runner, hostname):
-        _herdr_add(runner, hostname)
+    # --backend names the apps; else each app that has the sandbox now; else the configured set.
+    if args.backend:
+        try:
+            targets = backends_mod.parse(args.backend)
+        except ValueError as exc:
+            raise InputError(str(exc)) from None
+    else:
+        targets = backends_mod.present(runner, hostname) or list(cfg.backends)
+    if not targets:
+        raise ConfigError(f"{hostname} is in no terminal app; pass --backend herdr or --backend rex")
     vm = Vm(cfg, runner, hostname)
-    _layout_build(runner, vm, hostname, box.project, run=not args.no_run, replace=args.replace, strict=True)
+    for name in targets:
+        if not backends_mod.MODULES[name].available():
+            raise ConfigError(f"{backends_mod.TITLE[name]} is not installed on this Mac")
+        if not backends_mod.MODULES[name].find(runner, hostname):
+            _backend_add(runner, vm, hostname, box.profile, name)
+    _layout_build(runner, vm, hostname, box.project, targets, run=not args.no_run, replace=args.replace, strict=True)
     return 0
+
+
+def _need_ssh_include(title: str) -> None:
+    config = Path("~/.ssh/config").expanduser()
+    if not config.exists() or SSH_INCLUDE not in config.read_text():
+        raise ConfigError(f"{title} connects through your SSH config; run `sbx setup --local-only` and add the Include line")
 
 
 def cmd_herdr(args, cfg: Config, runner: Runner, api=None) -> int:
     hostname = names.hostname(args.name)
-    config = Path("~/.ssh/config").expanduser()
-    if not config.exists() or SSH_INCLUDE not in config.read_text():
-        raise ConfigError("herdr connects through your SSH config; run `sbx setup --local-only` and add the Include line")
+    if args.off:
+        if herdr_mod.remove(runner, hostname):
+            info(f"{hostname} left your herdr sidebar")
+        else:
+            info(f"{hostname} is not in your herdr sidebar")
+        return 0
+    _need_ssh_include("herdr")
     if args.attach:
         # One full window on the sandbox alone, the way `herdr --remote` works.
         os.execvp("herdr", ["herdr", "--remote", hostname])
@@ -2015,6 +2100,34 @@ def cmd_herdr(args, cfg: Config, runner: Runner, api=None) -> int:
         info(f"{hostname} is in your herdr sidebar already; open herdr and pick it there")
     else:
         raise ConfigError(f"herdr could not add {hostname}: {result}")
+    return 0
+
+
+def cmd_rex(args, cfg: Config, runner: Runner, api=None) -> int:
+    hostname = names.hostname(args.name)
+    if not rex_mod.available():
+        raise ConfigError("Rex is not installed on this Mac (/Applications/Rex.app, or rex on the PATH)")
+    if args.off:
+        if rex_mod.remove(runner, hostname):
+            info(f"{hostname} left your Rex hosts")
+        else:
+            info(f"{hostname} is not in your Rex hosts")
+        return 0
+    _need_ssh_include("Rex")
+    box = _pve(cfg, runner, api).require(hostname)
+    if box.status != "running":
+        raise ConfigError(f"{hostname} is {box.status}; start it first")
+    if not _rex_in_sandbox(Vm(cfg, runner, hostname)):
+        raise ConfigError(_rex_missing(hostname))
+    result = rex_mod.add(runner, hostname)
+    if result == "added":
+        info(f"{hostname} is in your Rex hosts; open Rex and pick it there")
+    elif result == "present":
+        info(f"{hostname} is in your Rex hosts already; open Rex and pick it there")
+    else:
+        raise ConfigError(f"Rex could not add {hostname}: {result}")
+    if box.profile == "agent":
+        warn(REX_AGENT_NOTE)
     return 0
 
 
@@ -2061,7 +2174,8 @@ def cmd_autostart(args, cfg: Config, runner: Runner, api=None) -> int:
         print(f"sessions to resume after a reboot ({len(recorded)}):")
         for s in recorded:
             print(f"  {s['sessionId'][:8]}  {s['name'] or '-':<24} {s['cwd']}"
-                  f"  {'live' if s['sessionId'] in live_ids else 'not running'}")
+                  f"  {'live' if s['sessionId'] in live_ids else 'not running'}"
+                  + ("  (in a Rex pane: Rex resumes it)" if s.get("rex") else ""))
         if logtail.strip():
             print("last resume:\n" + "\n".join("  " + line for line in logtail.strip().splitlines()))
         return 0
@@ -2086,8 +2200,10 @@ def _remove(cfg: Config, runner: Runner, pve: Pve, box) -> None:
         _withdraw_previews(cfg, runner, box.hostname)
         _remove_sidecar(cfg, runner, pve, box.hostname, sc)
     shutil.rmtree(state_dir() / "certs" / box.hostname, ignore_errors=True)
-    if herdr_mod.remove(runner, box.hostname):
-        info(f"{box.hostname} left your herdr sidebar")
+    # Every app that has it, whatever the set it was made with.
+    for name in backends_mod.NAMES:
+        if backends_mod.MODULES[name].remove(runner, box.hostname):
+            info(f"{box.hostname} left {backends_mod.WHERE[name]}")
 
 
 def _remove_sidecar(cfg: Config, runner: Runner, pve: Pve, hostname: str, sc) -> None:
@@ -2141,6 +2257,7 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
     VLAN of its own, new credentials. The ORIGINAL IS ONLY READ: one snapshot,
     a clone from it, and the removal of that snapshot. It keeps running."""
     src_host, new_host = names.hostname(args.name), names.hostname(args.new_name)
+    backends = _choose_backends(cfg, args)
     pve = _pve(cfg, runner, api)
     src = pve.require(src_host)
     src_sc = pve.sidecars().get(src_host)
@@ -2223,8 +2340,8 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
     _install_cert(cfg, runner, vm)
     # The copy holds the original's name in its facts and its notes.
     _runtime(vm, cfg, new_host, "agent")
-    if not args.no_herdr:
-        _herdr_add(runner, new_host)
+    for name in backends:
+        _backend_add(runner, vm, new_host, "agent", name)
     # 6. The original's snapshot is not needed by a full copy.
     if not args.keep_snapshot:
         pve.delete_snapshot(node, src.vmid, snap)
@@ -2396,6 +2513,13 @@ def _cmd_web(args, cfg: Config, runner: Runner, api=None) -> int:
 
 
 # --- entry ------------------------------------------------------------------
+
+def _backend_options(s, what: str) -> None:
+    s.add_argument("--backend", action="append", metavar="NAME[,NAME]",
+                   help=f"the terminal apps that {what} joins: herdr, rex, herdr,rex or none "
+                        "(default: backends in config.toml)")
+    s.add_argument("--no-herdr", action="store_true", help=f"leave herdr out for {what}")
+
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="sbx", description="Throwaway Proxmox dev sandboxes. `sbx guide` is the one-screen introduction.")
@@ -2579,9 +2703,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cores", type=int)
     s.add_argument("--memory", type=int, metavar="MB")
     s.add_argument("--disk", type=int, metavar="GB", help="grow the disk to this size")
-    s.add_argument("--ttl", type=int, metavar="DAYS", help="0 = never expires")
+    s.add_argument("--ttl", type=int, metavar="DAYS",
+                   help="days until it expires (default: no expiry, or agent_ttl_days for an agent sandbox; 0 = never)")
     s.add_argument("--gpu", action="store_true", help="give this sandbox the host GPU (one VM at a time)")
-    s.add_argument("--no-herdr", action="store_true", help="do not add the sandbox to your herdr sidebar")
+    _backend_options(s, "the sandbox")
     s.add_argument("--no-claude", action="store_true",
                    help="do not sign Claude Code in to your subscription (see: sbx claude-token)")
     s.add_argument("--no-remote-control", action="store_true", help="no Claude Code Remote Control server (personal only)")
@@ -2626,13 +2751,22 @@ def build_parser() -> argparse.ArgumentParser:
 
     s = sub.add_parser("herdr", help="put the sandbox in your herdr sidebar (or --attach: a full window on it)")
     s.add_argument("name")
-    s.add_argument("--attach", action="store_true", help="one full herdr window on this sandbox alone")
+    how = s.add_mutually_exclusive_group()
+    how.add_argument("--attach", action="store_true", help="one full herdr window on this sandbox alone")
+    how.add_argument("--off", action="store_true", help="take the sandbox out of your herdr sidebar")
     s.set_defaults(fn=cmd_herdr)
 
-    s = sub.add_parser("layout", help="build the project's .sandbox/herdr.toml panes in the sandbox's herdr")
+    s = sub.add_parser("rex", help="put the sandbox in your Rex hosts (its template needs the rex component)")
     s.add_argument("name")
-    s.add_argument("--replace", action="store_true", help="close the tab of the same name first")
+    s.add_argument("--off", action="store_true", help="take the sandbox out of your Rex hosts")
+    s.set_defaults(fn=cmd_rex)
+
+    s = sub.add_parser("layout", help="build the project's .sandbox/herdr.toml panes in the sandbox's herdr and Rex")
+    s.add_argument("name")
+    s.add_argument("--replace", action="store_true", help="close the tab (herdr) or session (Rex) of the same name first")
     s.add_argument("--no-run", action="store_true", help="type each command, do not start it")
+    s.add_argument("--backend", action="append", metavar="NAME[,NAME]",
+                   help="build in these apps (herdr, rex; default: each app that has the sandbox)")
     s.set_defaults(fn=cmd_layout)
 
     for name, fn, text in (("snap", cmd_snap, "take a snapshot of a sandbox and its sidecar"),
@@ -2655,15 +2789,15 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("fork", help="a second copy of a running agent sandbox, under a new name; the original keeps running")
     s.add_argument("name")
     s.add_argument("new_name", metavar="NEW_NAME")
-    s.add_argument("--ttl", type=int, metavar="DAYS", help="the copy's expiry (0 = never; default: agent_ttl_days)")
+    s.add_argument("--ttl", type=int, metavar="DAYS", help="days until the copy expires (default: agent_ttl_days, no expiry unless set; 0 = never)")
     s.add_argument("--cores", type=int, help="the copy's cores (default: the original's)")
     s.add_argument("--memory", type=int, metavar="MB", help="the copy's memory (default: the original's)")
     s.add_argument("--keep-snapshot", action="store_true", help="keep the snapshot of the original that the copy came from")
     s.add_argument("--no-claude", action="store_true", help="no Claude token for the copy's sidecar")
-    s.add_argument("--no-herdr", action="store_true", help="do not add the copy to your herdr sidebar")
+    _backend_options(s, "the copy")
     s.set_defaults(fn=cmd_fork)
 
-    s = sub.add_parser("extend", help="move a sandbox's expiry later, or remove it")
+    s = sub.add_parser("extend", help="give a sandbox an expiry, move it later, or remove it")
     s.add_argument("name")
     how = s.add_mutually_exclusive_group(required=True)
     how.add_argument("--days", type=int, metavar="N", help="N more days, from today or the current expiry")

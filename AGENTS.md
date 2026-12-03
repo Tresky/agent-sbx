@@ -110,7 +110,8 @@ terminal. The agent prepares, explains, and checks.
      `/Applications/Tailscale.app/Contents/MacOS/Tailscale status`).
    - On Linux instead of a Mac: `docs/setup.md`, "A Linux machine instead of
      a Mac" (accept the subnet routes; the secrets are files).
-   - Optional: `mkcert` (https in each sandbox), `herdr` (the sidebar) and
+   - Optional: `mkcert` (https in each sandbox), `herdr` (the sidebar), the
+     Rex app (the `backends` setting in `docs/usage.md`) and
      `op`, the 1Password CLI (it lets `sbx setup` keep the sandbox key in
      1Password).
 2. **Ask the user** for these facts:

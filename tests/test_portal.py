@@ -196,6 +196,17 @@ class PortalTest(unittest.TestCase):
         j = self.wait_job(body["job"]["id"])
         self.assertIn("ARGS new app --profile=agent --project=-rf --with=key --without=STRIPE --ttl=0", j["lines"])
 
+    def test_new_says_the_backends_in_full(self):
+        for given, flag in ((["rex"], "--backend=rex"), (["rex", "herdr"], "--backend=herdr,rex"), ([], "--backend=none")):
+            with self.subTest(given=given):
+                status, body, _ = self.request("POST", "/api/sandboxes", {"name": "app", "backends": given})
+                self.assertEqual(status, 200, body)
+                self.assertIn(f"ARGS new app {flag}", self.wait_job(body["job"]["id"])["lines"])
+        for given in (["tmux"], "rex", [1]):
+            with self.subTest(given=given):
+                status, _, _ = self.request("POST", "/api/sandboxes", {"name": "app", "backends": given})
+                self.assertEqual(status, 400)
+
     def test_new_refuses_a_bad_name_before_a_job(self):
         status, body, _ = self.request("POST", "/api/sandboxes", {"name": "Not A Name"})
         self.assertEqual(status, 400)

@@ -578,8 +578,8 @@ sequenceDiagram
     `.git/info/exclude`.
 12. **Run the recipe** with `sbx-recipe-run`.
 13. **Snapshot** `clean`, for `agent`: the sandbox and its sidecar.
-14. **herdr and the layout.** Add the sandbox to the herdr sidebar, and build
-    the project's panes.
+14. **herdr, Rex and the layout.** Add the sandbox to each app of
+    `backends` (or `--backend`), and build the project's panes in each.
 15. **Remote Control**, for `personal` with a terminal.
 
 A plain agent sandbox, with its sidecar, takes a few minutes on the reference
@@ -657,22 +657,48 @@ falls back to `yes` when the variable is unset. The cloud-init `sshkeys`
 parameter gets the same `.pub` as before, so a VM does not know which way the
 Mac holds the key.
 
-## herdr and the pane layout
+## herdr, Rex and the pane layout
+
+A sandbox can be in two terminal apps on the Mac, alone or both at once
+(`sbxlib/backends.py`). `backends` in `config.toml` names the default set, and
+`--backend` names it for one sandbox. Each app's own list is the only record:
+`sbx rm` and `sbx layout` ask each app whether it has the sandbox. Both apps
+reach the sandbox through its SSH config alias, `sbx-<name>`.
 
 herdr on the Mac keeps "saved machines": one window, a sidebar with Local and
-each SSH machine. A sandbox is an SSH config alias, so `sbx new` runs
-`herdr machine add sbx-<name>`, and `sbx rm` removes the machine. herdr starts
-its server side itself; the template holds the binary.
+each SSH machine. `sbx new` runs `herdr machine add sbx-<name>`, and `sbx rm`
+removes the machine. herdr starts its server side itself; the template holds
+the binary.
 
-`sbxlib/layout.py` builds `.sandbox/herdr.toml` through
-`herdr --machine sbx-<name>`, with no window open: `tab create`, then one
-`pane split` per pane, then `pane rename` and `pane run`. Two facts shape it.
-`--ratio` on a split is the share that the ORIGINAL pane keeps, so each ratio
-is computed from what remains of the row or the column. And a remote pane's
-`--cwd` is taken as given, so the CLI passes absolute paths. After the build it
-reads `pane layout`, which reports each pane's rectangle, and warns when a
-pane is not where the grid said. The herdr-spreader plugin cannot make such a
-grid: it splits each pane from the one made just before it.
+Rex keeps "hosts" in your home server, so the Mac app and the phone app see
+the same list. `sbx new` runs `rex hosts add sbx-<name> ssh://sbx-<name>`, and
+`sbx rm` runs `rex hosts remove`. The CLI is inside the app bundle
+(`sbxlib/rex.py` finds it). Over SSH, Rex starts the sandbox's own server on
+the first connection; the `rex` component installs the package and starts
+nothing. So no two clones of a template share a server identity. Before it
+adds a host, sbx checks for `rex` in the sandbox.
+
+`sbxlib/layout.py` builds `.sandbox/herdr.toml` with no window open. One
+build drives two drivers:
+
+| | herdr (`herdr --machine sbx-<name>`) | Rex (`rex -S sbx-<name>`) |
+|---|---|---|
+| the layout | a tab in the focused workspace | a session of its own, with one window, both named after `tab` |
+| `--replace` | closes the tab | kills the session |
+| a split | `pane split --ratio`: the share that the ORIGINAL pane keeps | `split --ratio`: the NEW block's share, in whole percents |
+| a command | `pane run`, or `pane send-text` | `send` on stdin, then `send-key enter` |
+| the check | `pane layout`: rectangles in cells | `window inspect`: rectangles as fractions |
+
+The build computes each split as the share that the original pane keeps, from
+what remains of the row or the column; the Rex driver converts. A remote
+pane's `--cwd` is taken as given in both apps, so the CLI passes absolute
+paths. After the build, sbx reads each pane's rectangle and warns when a pane
+is not where the grid said. The herdr-spreader plugin cannot make such a grid:
+it splits each pane from the one made just before it.
+
+Rex resumes Claude Code in a pane by itself when it restores a session. The
+resumer of `sbx autostart` therefore skips a session whose process had
+`REX_BLOCK` in its environment; the tracker records that mark.
 
 A pane's shell starts inside the project with no `cd`, so nvm's `cd` hook has
 not chosen its Node. The template's `~/.zshrc` therefore ends with one `cd .`.
@@ -1045,6 +1071,9 @@ Each of these cost real time. Keep them in mind when you change the code.
 | `$HOME` in a systemd `ExecStart` | not expanded | the `%h` specifier |
 | `script -c` and a zsh user | `script` runs the command through `$SHELL`, and zsh reads `~/.zshenv` again | `SHELL=/bin/sh` for `script` |
 | `herdr machine add` from a tool | with a terminal on stdin and output in a pipe, herdr may ask a question nobody sees | run it with stdin closed; never let it fail the sandbox |
+| `rex --ratio` | whole percents only; `66.67` is a usage error | round the new block's share |
+| `rex send TEXT` | a TEXT that starts with `-` is read as an option | send the text on stdin |
+| the first `rex -S` call to a sandbox | it starts the sandbox's Rex server over SSH, slower than Rex's 10 s default per request | `--timeout 60s` |
 | a forwarded SSH agent and a key named in ssh config | the sandbox sees the agent only | `ssh-add --apple-use-keychain ~/.ssh/<key>` (plain `ssh-add` off macOS); the CLI checks before a VM exists |
 | a Python f-string with `\"` inside `{}` | a syntax error before Python 3.12 | different quotes, or a heredoc |
 | `set \| grep '^SBX_'` to save variables | a multi-line variable of another name has lines that start with `SBX_`; they pass the filter and overwrite the real values when the file is sourced | `declare -p` for each name from `compgen -v SBX_` |
@@ -1167,8 +1196,10 @@ sbxlib/
   projects.py               the project registry; the project tag
   versions.py               sbx versions
   templates.py              the template definitions; the host runs it during a build
-  herdr.py                  saved machines
-  layout.py                 a project's .sandbox/herdr.toml panes
+  backends.py               which terminal apps a sandbox joins
+  herdr.py                  herdr's saved machines
+  rex.py                    Rex's hosts; finds the CLI in the app
+  layout.py                 a project's .sandbox/herdr.toml panes, in herdr or Rex
   names.py                  the host name rules
   run.py                    one place that starts processes, replaceable in tests
   portal/                   sbx web: server.py (the locks), api.py (the routes),

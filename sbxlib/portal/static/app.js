@@ -872,8 +872,10 @@ async function pageSandbox(main, [name, tab]) {
       running && { label: "Reboot", icon: "refresh", run: powerAction(b, "reboot", reload) },
       running && { label: "Stop (pull the power)", icon: "power", run: powerAction(b, "stop", reload) },
       d.herdr && { label: "Add to the herdr sidebar", run: () => startJob(POST(`/api/sandboxes/${b.name}/herdr`)) },
-      d.herdr && b.project && { label: "Build the herdr panes again", run: () => startJob(POST(`/api/sandboxes/${b.name}/layout`, { replace: true })) },
       d.herdr && { label: "A herdr window on it (Terminal)", icon: "terminal", run: () => inTerminal(["herdr", b.name, "--attach"]) },
+      d.rex && running && { label: "Add to the Rex hosts", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`)) },
+      d.rex && { label: "Take it out of the Rex hosts", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`, { off: true })) },
+      (d.herdr || d.rex) && b.project && { label: "Build the panes again (herdr, Rex)", run: () => startJob(POST(`/api/sandboxes/${b.name}/layout`, { replace: true })) },
       { label: "Change the expiry…", run: () => expiryDialog(b, reload) },
       d.gpu_mapping && { label: "Give it the GPU", run: () => startJob(POST(`/api/sandboxes/${b.name}/gpu`, { action: "attach" }), { onDone: reload }) },
       d.gpu_mapping && { label: "Take the GPU away", run: () => startJob(POST(`/api/sandboxes/${b.name}/gpu`, { action: "detach" }), { onDone: reload }) },
@@ -1172,7 +1174,9 @@ async function pageNew(main, _, query) {
   const disk = h("input", { type: "number", min: 1, placeholder: "the template's size" });
   const ttl = h("input", { type: "number", min: 0 });
   const gpu = h("input", { type: "checkbox" });
-  const herdr = h("input", { type: "checkbox", checked: true });
+  const backends = cfg.backends || ["herdr"];
+  const herdr = h("input", { type: "checkbox", checked: backends.includes("herdr") });
+  const rex = h("input", { type: "checkbox", checked: backends.includes("rex") });
   const claude = h("input", { type: "checkbox", checked: true });
   const rc = h("input", { type: "checkbox", checked: true });
   const rcMode = h("select", {}, ["", "acceptEdits", "default", "plan", "bypassPermissions"].map((m) => h("option", { value: m }, m || "the default of config.toml")));
@@ -1185,8 +1189,8 @@ async function pageNew(main, _, query) {
       onclick: () => { st.profile = p; drawProfile(); drawInputs(); update(); } }, p === "agent" ? "Agent" : "Personal")));
     add(clear(profileNote), st.profile === "agent"
       ? "For an AI agent with full permissions: the internet only, no LAN, no tailnet. Each input needs a decision. A 'clean' snapshot after the recipe."
-      : "For your own work: the internet and the LAN, your SSH agent for the clones, and no expiry.");
-    ttl.placeholder = st.profile === "agent" ? `${cfg.agent_ttl_days ?? 3} (0 = never)` : "never (0)";
+      : "For your own work: the internet and the LAN, and your SSH agent for the clones.");
+    ttl.placeholder = st.profile === "agent" && cfg.agent_ttl_days > 0 ? `${cfg.agent_ttl_days} (0 = never)` : "never (0)";
     add(clear(rcRow), st.profile === "personal" ? h("div", { class: "row" },
       h("label", { class: "check" }, rc, "Start a Claude Remote Control server"), h("div", { style: "width:260px" }, rcMode),
       h("span", { class: "hint" }, "The sign-in needs a code; do it on the sandbox's Remote Control tab after.")) : null);
@@ -1240,7 +1244,8 @@ async function pageNew(main, _, query) {
 
   const body = () => {
     const b = { name: name.value.trim(), profile: st.profile, template: template.value, cores: cores.value, memory: memory.value,
-      disk: disk.value, ttl: ttl.value, gpu: gpu.checked, no_herdr: !herdr.checked, no_claude: !claude.checked };
+      disk: disk.value, ttl: ttl.value, gpu: gpu.checked, no_claude: !claude.checked,
+      backends: [herdr.checked && "herdr", rex.checked && "rex"].filter(Boolean) };
     const p = projectValue();
     if (p) {
       Object.assign(b, { project: p, branch: branch.value.trim(), from: from.value.trim() });
@@ -1275,7 +1280,7 @@ async function pageNew(main, _, query) {
     (b.without || []).forEach((x) => args.push("--without", x));
     for (const [k, f] of [["cores", "--cores"], ["memory", "--memory"], ["disk", "--disk"], ["ttl", "--ttl"]]) if (b[k] !== "") args.push(f, b[k]);
     if (b.gpu) args.push("--gpu");
-    if (b.no_herdr) args.push("--no-herdr");
+    if (b.backends.join(",") !== backends.join(",")) args.push("--backend", b.backends.join(",") || "none");
     if (b.no_claude) args.push("--no-claude");
     if (b.no_remote_control) args.push("--no-remote-control");
     if (b.remote_control_mode) args.push("--remote-control-mode", b.remote_control_mode);
@@ -1296,7 +1301,7 @@ async function pageNew(main, _, query) {
   });
 
   for (const el of [name, other, branch, from, cores, memory, disk, ttl]) el.addEventListener("input", update);
-  for (const el of [template, gpu, herdr, claude, rc, rcMode]) el.addEventListener("change", update);
+  for (const el of [template, gpu, herdr, rex, claude, rc, rcMode]) el.addEventListener("change", update);
   project.addEventListener("change", loadProject);
   other.addEventListener("input", () => { drawInputs(); update(); });
 
@@ -1321,6 +1326,7 @@ async function pageNew(main, _, query) {
       h("label", { class: "field" }, h("span", {}, "Expires after (days)"), ttl),
       h("div", { class: "wide row", style: "gap:20px" },
         h("label", { class: "check" }, herdr, "Add to the herdr sidebar"),
+        ov.rex || backends.includes("rex") ? h("label", { class: "check" }, rex, "Add to the Rex hosts") : null,
         h("label", { class: "check" }, claude, "Sign Claude Code in with the Claude token"),
         cfg.gpu_mapping ? h("label", { class: "check" }, gpu, "Give it the host GPU") : null),
       rcRow)),

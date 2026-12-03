@@ -9,8 +9,8 @@ open https://sbx-myapp.sbx.internal:3000
 sbx rm myapp
 ```
 
-Every sandbox appears in your herdr sidebar as it comes up, beside Local and
-the other sandboxes, and leaves it when it is removed.
+Every sandbox appears in your herdr sidebar or your Rex hosts, or both, as
+it comes up, and leaves them when it is removed.
 
 ## Start here
 
@@ -109,9 +109,10 @@ mechanism, with more diagrams.
 - Two profiles:
   - `agent`: no access to your LAN, your tailnet or another sandbox. Its
     sidecar holds its git and Claude tokens; the VM gets placeholders. Secrets
-    go in only when you name them. A `clean` snapshot is made after setup. The
-    VM expires.
-  - `personal`: LAN access, SSH agent forward for git, no expiry.
+    go in only when you name them. A `clean` snapshot is made after setup.
+  - `personal`: LAN access, SSH agent forward for git.
+- No expiry by default. `--ttl DAYS` gives a sandbox an expiry, and `sbx gc`
+  removes an expired sandbox.
 - Previews of an agent sandbox's app at a public hostname, behind Cloudflare
   Access (`sbx publish`).
 - Claude Code Remote Control in a sandbox, and sandboxes that start with the

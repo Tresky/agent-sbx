@@ -280,6 +280,14 @@ Mac trusts.
   snapshots with the VM.
 - **The internet is open.** An agent can send data anywhere on the internet.
   sbx protects your network, not your data from exfiltration.
+- **Rex lets a sandbox ask the app to act.** Code in a sandbox can call the
+  Rex app that is connected to it: open a URL or a file, change a setting,
+  forward a port. The app does this only when Remote Control is on in its
+  settings (Settings > General). Keep it off on each device that connects to
+  an agent sandbox: the Mac app and the phone app have a switch each. sbx
+  cannot read the switch, so `sbx new` and `sbx rex` print this rule for an
+  agent sandbox. The terminal output itself (links, notifications, the
+  clipboard) reaches any terminal app, herdr and Rex alike.
 - **mise's trust.** A template with mise trusts each `mise.toml` under `~/code`,
   so that file can run commands when a shim of that project runs. Do not clone
   a repository that you do not trust into `~/code` of a personal sandbox. In an
