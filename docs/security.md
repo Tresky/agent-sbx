@@ -265,7 +265,11 @@ Mac trusts.
   task needs, and use tokens that you can revoke.
 - **A full claude.ai login in an agent sandbox** (`--allow-agent`) is in the
   VM, where the agent can read it, and it can make API keys on your
-  organization.
+  organization. So can a `/login` that you type in a session there.
+- **`sbx-files` serves what the agent puts in `~/share`.** Your browser opens
+  the agent's pages at the sandbox's own address, as it does for a dev
+  server. Each device that reaches the sandbox's ports reaches the files: the
+  devices of your tailnet's members, not the public internet.
 - **The proxy streams.** It holds at most a 64 KB piece of a request or an
   answer, so a large clone or push passes.
 - **`--with <name>` permits an input by its name.** A branch can change the

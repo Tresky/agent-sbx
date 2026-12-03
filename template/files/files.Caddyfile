@@ -1,0 +1,23 @@
+# sbx-files: the folder ~/share on 127.0.0.1:7777. sbx-mirror sees the
+# loopback listener and gives it https on the sandbox's own address, as for
+# any dev server, so this server has no TLS of its own. The system Caddy
+# holds the admin API (2019), so this one has none. sbx writes this file
+# (sbxlib/runtime.py), and `sbx update` writes it again.
+{
+	admin off
+	auto_https off
+}
+
+# ":7777" and not "127.0.0.1:7777": a site address with a host matches the
+# Host header, and the mirror passes the browser's Host (sbx-<name>.<domain>).
+http://:7777 {
+	bind 127.0.0.1
+	root * {$HOME}/share
+	# A dotfile is not listed, and a request for one gets a 404.
+	file_server browse {
+		hide .*
+	}
+	encode gzip
+	# A reload shows the current file, not a cached copy.
+	header Cache-Control no-store
+}

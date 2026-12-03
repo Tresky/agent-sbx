@@ -62,6 +62,8 @@ class ForkCase(unittest.TestCase):
              mock.patch("sbxlib.cli._provision_sidecar", side_effect=provision), \
              mock.patch("sbxlib.cli._connect", return_value=vm), \
              mock.patch("sbxlib.cli._install_cert", return_value=False), \
+             mock.patch("sbxlib.cli._runtime", side_effect=lambda vm, cfg, host, profile, **k:
+                        self.log.append(("runtime", host, profile, k))), \
              mock.patch("sbxlib.cli._git_token", return_value=("github.com", "x-access-token", "ghp_real")), \
              mock.patch("sbxlib.cli._git_auth", side_effect=lambda *a, **k: self.log.append(("git_auth", a[5]))), \
              mock.patch("sbxlib.cli.claudetoken.get", return_value="sk-ant-oat01-real"):
@@ -118,6 +120,10 @@ class ForkTest(ForkCase):
         proxy = [e for e in self.log if e[0] == "vm-put" and e[1].endswith("claude.env")]
         self.assertTrue(proxy and secret.encode() in proxy[0][2])
         self.assertIn(("git_auth", secret), self.log)
+        # The copy's facts and notes name the copy, not the original; a merge, not a fresh write.
+        at = kinds.index("runtime")
+        self.assertLess(clean, at)
+        self.assertEqual(self.log[at][1:], ("sbx-app2", "agent", {}))
 
     def test_the_clean_script_removes_the_login_and_every_claude(self):
         for needle in ("rm -f ~/.claude/.credentials.json", "sbx-remote-control.service", "sbx-claude-resume.service",
