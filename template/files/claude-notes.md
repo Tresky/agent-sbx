@@ -116,10 +116,10 @@ a PDF, a report, a build output):
   (`sbx rollback`). A rollback loses everything after the snapshot. Before a
   risky change to the system, suggest a snapshot to the user.
 <!-- if:agent -->
-- An agent sandbox has a `clean` snapshot from the end of its setup. It can
-  have an expiry: `sbx gc` on the Mac destroys an expired sandbox, and
-  `sbx extend` moves the expiry.
+- An agent sandbox has a `clean` snapshot from the end of its setup.
 <!-- end -->
+- The user can give this VM an expiry. `sbx gc` on the Mac destroys an
+  expired sandbox, and `sbx extend` moves the expiry. `sbx list` shows it.
 - Commit and push work often. The user can destroy this VM at any time.
 - `sbx update` on the Mac replaces the files that sbx owns here: this section,
   `~/.zshenv` and `~/.zshrc` (it keeps lines added at their end),

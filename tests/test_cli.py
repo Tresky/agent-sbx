@@ -248,7 +248,8 @@ class NewTest(unittest.TestCase):
         self.assertEqual(params["net0"], "virtio,bridge=vmbr77,tag=3")
         self.assertEqual(params["ipconfig0"], "ip=10.79.0.2/30,gw=10.79.0.1")
         self.assertEqual((params["nameserver"], params["searchdomain"]), ("10.77.0.1", "sbx.internal"))
-        self.assertRegex(params["tags"], r"^sbx;sbx-agent;sbx-tpl-default;sbx-exp-\d{8};sbx-proj-app$")
+        # No sbx-exp tag: a sandbox has no expiry unless --ttl or agent_ttl_days gives one.
+        self.assertEqual(params["tags"], "sbx;sbx-agent;sbx-tpl-default;sbx-proj-app")
         self.assertEqual(events[snapshot][3], {"snapname": "clean"})
         pos("cmd", "git clone -q -- git@github.com:me/ui.git code/ui")
 
@@ -576,6 +577,30 @@ class NewTest(unittest.TestCase):
         code, events, _ = self.run_new("myapp", existing=["sbx-myapp"])
         self.assertEqual(code, 1)
         self.assertFalse([e for e in events if e[0] == "api" and e[2].endswith("/clone")])
+
+    def test_a_sandbox_has_an_expiry_only_when_asked(self):
+        def exp_tags(events):
+            tags = [e[3]["tags"] for e in events if e[0] == "api" and e[1] == "PUT" and e[2].endswith("/config")
+                    and str(e[3].get("tags", "")).startswith("sbx;")]
+            self.assertEqual(len(tags), 1, tags)
+            return [t for t in tags[0].split(";") if t.startswith("sbx-exp-")]
+
+        today = dt.date.today()
+        for profile in ("agent", "personal"):
+            with self.subTest(profile=profile, ttl=None):
+                code, events, _ = self.run_new(f"e-{profile}", "--profile", profile, "--no-herdr")
+                self.assertEqual(code, 0)
+                self.assertEqual(exp_tags(events), [], "the default is no expiry")
+            with self.subTest(profile=profile, ttl=5):
+                code, events, _ = self.run_new(f"f-{profile}", "--profile", profile, "--no-herdr", "--ttl", "5")
+                self.assertEqual(code, 0)
+                self.assertEqual(exp_tags(events), [f"sbx-exp-{today + dt.timedelta(days=5):%Y%m%d}"])
+        # agent_ttl_days gives an agent sandbox an expiry, and --ttl 0 still removes it.
+        Path(os.environ["SBX_CONFIG_DIR"], "config.toml").write_text("agent_ttl_days = 3\n")
+        code, events, _ = self.run_new("g", "--no-herdr")
+        self.assertEqual((code, exp_tags(events)), (0, [f"sbx-exp-{today + dt.timedelta(days=3):%Y%m%d}"]))
+        code, events, _ = self.run_new("h", "--no-herdr", "--ttl", "0")
+        self.assertEqual((code, exp_tags(events)), (0, []))
 
     def test_new_puts_the_sandbox_in_the_herdr_sidebar_unless_told_not_to(self):
         # Controlled pair: the same run with and without --no-herdr.

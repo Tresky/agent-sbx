@@ -17,7 +17,7 @@ inside?** An AI agent with full permissions, or you.
 | Secrets | Each input of the project needs `--with` or `--without`. Nothing goes in by default. | Each input that sbx finds goes in, and sbx prints the list. |
 | Snapshot | A `clean` snapshot after the recipe. | None by default. |
 | Claude Remote Control | Only with `sbx remote-control <name> --allow-agent`. | Yes, so claude.ai/code and the Claude phone app can drive the sandbox. |
-| Expiry | Three days by default. | None. |
+| Expiry | None by default. `agent_ttl_days` in `config.toml` can set one. | None by default. |
 
 The two profiles share everything else: the templates, the tools, the names,
 the certificate, and the ports. [security.md](security.md) shows what an agent
@@ -46,8 +46,9 @@ sbx new app --project ~/code/app --with rails-master-key --without STRIPE_SECRET
   then `--project <URL>` ([projects.md](projects.md)).
 - An `agent` sandbox of a project needs a decision for each input. Run
   `sbx inputs <project>` first: it lists the inputs and makes nothing.
-- `--cores`, `--memory` and `--disk` change the size. `--ttl DAYS` changes the
-  expiry, and `--ttl 0` means no expiry.
+- `--cores`, `--memory` and `--disk` change the size.
+- A sandbox has no expiry by default. `--ttl DAYS` gives it one.
+  [Remove sandboxes](#remove-sandboxes) tells what an expiry does.
 
 sbx checks everything that can fail before it makes a VM: the name, the
 project, each input, the git access, the SSH key, and a free VM ID. A mistake
@@ -536,7 +537,7 @@ A Claude reply or a git command in progress at that moment can stop.
 
 ```
 sbx fork app app2            a second copy of app, as it is now
-sbx fork app app2 --ttl 0    ... with no expiry
+sbx fork app app2 --ttl 7    ... that expires in seven days
 ```
 
 The copy has everything that is on the original's disk: the database and the
@@ -585,10 +586,12 @@ sbx list          every sandbox, with its profile, template, project, expiry and
 sbx rm lab        destroy one sandbox, its sidecar and their snapshots, and withdraw its previews
 sbx gc            destroy each expired sandbox, and a sidecar or a preview tunnel whose
                   sandbox is gone (it asks first)
-sbx extend lab --days 7    seven more days
+sbx extend lab --days 7    an expiry seven days later
 sbx extend lab --never     no expiry
 ```
 
+- A sandbox has no expiry by default. `sbx new --ttl DAYS` or
+  `sbx extend --days N` gives it one.
 - The expiry is a soft limit. Nothing destroys a sandbox by itself. `sbx list`
   marks an expired sandbox, and `sbx gc` destroys it.
 - A removed sandbox's name stays in DNS for up to one hour. A new sandbox with

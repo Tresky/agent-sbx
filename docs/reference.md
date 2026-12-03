@@ -35,7 +35,7 @@ path, a git URL, or a name that `sbx projects` lists.
 | `sbx autostart <name> --status` | whether it starts at boot, the sessions it would resume, and the last resume |
 | `sbx autostart <name> --off` | no start at boot, no resume |
 | `sbx fork <name> <new-name> [--ttl DAYS] [--cores N] [--memory MB] [--keep-snapshot] [--no-claude] [--no-herdr]` | a second copy of a running agent sandbox: its disk as it is now, a new sidecar on a VLAN of its own, new credentials, no claude.ai login. The original keeps running: sbx takes a snapshot of it, copies from that, and removes the snapshot (`--keep-snapshot` keeps it). |
-| `sbx extend <name> --days N` | moves the expiry N days later, from today or from the current expiry, whichever is later |
+| `sbx extend <name> --days N` | sets the expiry N days after today or after the current expiry, whichever is later. A sandbox with no expiry gets one. |
 | `sbx extend <name> --never` | removes the expiry: `sbx gc` never removes the sandbox |
 | `sbx rm <name> [-y]` | destroys the sandbox, its sidecar and their snapshots, and withdraws its previews |
 | `sbx gc [-y]` | destroys each expired sandbox, each sidecar whose sandbox is gone, and each preview tunnel whose sandbox is gone, after a confirmation |
@@ -61,7 +61,7 @@ Options of `sbx new`:
 | `--cores N` | CPU cores. The default is `cores` in `config.toml`. |
 | `--memory MB` | memory. The default is `memory_mb` in `config.toml`. |
 | `--disk GB` | grow the disk to this size |
-| `--ttl DAYS` | days until the sandbox expires. `0` means no expiry. |
+| `--ttl DAYS` | days until the sandbox expires. The default is no expiry (an agent sandbox: `agent_ttl_days`). `0` means no expiry. |
 | `--gpu` | give this sandbox the host GPU |
 | `--no-herdr` | do not add the sandbox to the herdr sidebar |
 | `--no-claude` | do not send the Claude token |
@@ -181,7 +181,7 @@ layer 2: sbx stops with an error.
 | `default_template` | | the template of `sbx new` when neither `--template` nor the project names one. Empty: the only template that is built. `sbx setup` sets it. |
 | `cores` | `8` | the cores of a new sandbox |
 | `memory_mb` | `6144` | the memory of a new sandbox |
-| `agent_ttl_days` | `3` | the expiry of a new agent sandbox. `0` = none. |
+| `agent_ttl_days` | `0` | the days until a new agent sandbox or a fork expires. `0` = no expiry. |
 | `git_token_command` | | a command that prints a git token for EVERY project. Prefer one token per project. |
 | `git_token_host` | `github.com` | the host of that token |
 | `git_author_name` | | the name on commits in a new sandbox. Empty: `git config user.name` on your machine, in the project's checkout when there is one. |

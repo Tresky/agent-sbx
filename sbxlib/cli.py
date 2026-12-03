@@ -201,7 +201,10 @@ def _prepare_mac(cfg: Config, runner: Runner) -> None:
             '# pve_token_command = ["security", "find-generic-password", "-s", "sbx-pve-token", "-w"]\n'
             '# pve_ca_file = "~/.config/sbx/pve-root-ca.crt"\n'
             'default_profile = "agent"\n'
-            'cores = 8\nmemory_mb = 6144\nagent_ttl_days = 3\n'
+            'cores = 8\nmemory_mb = 6144\n'
+            '# A sandbox has no expiry unless `--ttl DAYS` gives it one. To give every\n'
+            '# new agent sandbox an expiry:\n'
+            '# agent_ttl_days = 3\n'
             '# A git token for agent sandboxes of EVERY project. Prefer one token per\n'
             '# project in bindings/<project>.toml, [git]; see docs/projects.md.\n'
             '# git_token_command = ["security", "find-generic-password", "-s", "sbx-git-token", "-w"]\n'
@@ -288,7 +291,7 @@ WHAT IT IS
 TWO PROFILES
   agent      for an AI agent with full permissions. Internet only, through its
              own sidecar VM, which holds its git and Claude tokens. Secrets go
-             in only when you name them. A "clean" snapshot. Expires: {ttl} days.
+             in only when you name them. A "clean" snapshot. {agent_expiry}
   personal   for your own work. Internet and LAN. Your SSH agent for git,
              forwarded for the clones only. No expiry.
 
@@ -306,7 +309,7 @@ A SANDBOX, FROM START TO END
   sbx claude-token                     sign every sandbox in to your Claude subscription
   sbx snap lab [--ram]  /  sbx rollback lab   a snapshot of it and its sidecar, and back
   sbx publish lab 3000                 a preview of port 3000, behind Cloudflare Access
-  sbx extend lab --days 7              a later expiry (--never: none)
+  sbx extend lab --days 7              give it an expiry, or a later one (sbx new --ttl 7 too)
   sbx autostart lab                    start at host boot, resume its Claude sessions
   sbx rm lab                           destroy it; `sbx gc` destroys expired ones
   sbx list  /  sbx web                 every sandbox  /  the portal, all of sbx in a web page
@@ -359,7 +362,8 @@ WHERE THINGS ARE
 def guide_text(cfg: Config) -> str:
     from .config import REPO_ROOT
     home = str(Path.home())
-    return GUIDE.format(domain=cfg.domain, ttl=cfg.agent_ttl_days, profile=cfg.default_profile,
+    agent_expiry = f"Expires: {cfg.agent_ttl_days} days." if cfg.agent_ttl_days > 0 else "No expiry."
+    return GUIDE.format(domain=cfg.domain, agent_expiry=agent_expiry, profile=cfg.default_profile,
                         user=cfg.vm_user, state=str(state_dir()).replace(home, "~"),
                         docs=str(REPO_ROOT / "docs").replace(home, "~"),
                         gw_ctid=cfg.gw_ctid, gw_host=cfg.gw_hostname, template_pool=cfg.template_pool,
@@ -2579,7 +2583,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--cores", type=int)
     s.add_argument("--memory", type=int, metavar="MB")
     s.add_argument("--disk", type=int, metavar="GB", help="grow the disk to this size")
-    s.add_argument("--ttl", type=int, metavar="DAYS", help="0 = never expires")
+    s.add_argument("--ttl", type=int, metavar="DAYS",
+                   help="days until it expires (default: no expiry, or agent_ttl_days for an agent sandbox; 0 = never)")
     s.add_argument("--gpu", action="store_true", help="give this sandbox the host GPU (one VM at a time)")
     s.add_argument("--no-herdr", action="store_true", help="do not add the sandbox to your herdr sidebar")
     s.add_argument("--no-claude", action="store_true",
@@ -2655,7 +2660,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("fork", help="a second copy of a running agent sandbox, under a new name; the original keeps running")
     s.add_argument("name")
     s.add_argument("new_name", metavar="NEW_NAME")
-    s.add_argument("--ttl", type=int, metavar="DAYS", help="the copy's expiry (0 = never; default: agent_ttl_days)")
+    s.add_argument("--ttl", type=int, metavar="DAYS", help="days until the copy expires (default: agent_ttl_days, no expiry unless set; 0 = never)")
     s.add_argument("--cores", type=int, help="the copy's cores (default: the original's)")
     s.add_argument("--memory", type=int, metavar="MB", help="the copy's memory (default: the original's)")
     s.add_argument("--keep-snapshot", action="store_true", help="keep the snapshot of the original that the copy came from")
@@ -2663,7 +2668,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-herdr", action="store_true", help="do not add the copy to your herdr sidebar")
     s.set_defaults(fn=cmd_fork)
 
-    s = sub.add_parser("extend", help="move a sandbox's expiry later, or remove it")
+    s = sub.add_parser("extend", help="give a sandbox an expiry, move it later, or remove it")
     s.add_argument("name")
     how = s.add_mutually_exclusive_group(required=True)
     how.add_argument("--days", type=int, metavar="N", help="N more days, from today or the current expiry")

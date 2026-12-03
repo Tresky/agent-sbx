@@ -104,10 +104,10 @@ Check: the command prints `ok` for the repository, and `sbx projects` lists
 ## 6. The agent sandbox
 
 ```
-sbx new myapp --project https://github.com/me/myapp --branch main --ttl 0
+sbx new myapp --project https://github.com/me/myapp --branch main
 ```
 
-- `--ttl 0`: no expiry (step 10 explains the rest of "lasting").
+- The sandbox has no expiry (step 10 explains the rest of "lasting").
 - `--cores 2 --memory 16384` sizes it; `--template <name>` picks a template
   ([templates.md](templates.md)).
 - A recipe with inputs needs `--with <input>` or `--without <input>` for each;
@@ -198,8 +198,8 @@ one-time PIN, then shows the app. `sbx publish myapp` lists it.
 
 ## 10. Make it last
 
-The sandbox has no expiry already (`--ttl 0`; for an existing one:
-`sbx extend myapp --never`). Two more steps:
+The sandbox has no expiry already. If `agent_ttl_days` gave it one, run
+`sbx extend myapp --never`. Two more steps:
 
 ```
 sbx autostart myapp

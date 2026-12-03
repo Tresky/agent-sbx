@@ -93,7 +93,9 @@ class Config:
     default_profile: str = "agent"
     cores: int = 8
     memory_mb: int = 6144
-    agent_ttl_days: int = 3
+    # Days until a new agent sandbox or a fork expires. 0: no expiry, as for a
+    # personal sandbox. `--ttl DAYS` gives one sandbox an expiry.
+    agent_ttl_days: int = 0
     # argv list that prints a git token for agent sandboxes. Lives only here,
     # never in a manifest: a manifest must not be able to run a command.
     git_token_command: list[str] = field(default_factory=list)

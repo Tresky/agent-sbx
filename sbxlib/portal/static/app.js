@@ -1185,8 +1185,8 @@ async function pageNew(main, _, query) {
       onclick: () => { st.profile = p; drawProfile(); drawInputs(); update(); } }, p === "agent" ? "Agent" : "Personal")));
     add(clear(profileNote), st.profile === "agent"
       ? "For an AI agent with full permissions: the internet only, no LAN, no tailnet. Each input needs a decision. A 'clean' snapshot after the recipe."
-      : "For your own work: the internet and the LAN, your SSH agent for the clones, and no expiry.");
-    ttl.placeholder = st.profile === "agent" ? `${cfg.agent_ttl_days ?? 3} (0 = never)` : "never (0)";
+      : "For your own work: the internet and the LAN, and your SSH agent for the clones.");
+    ttl.placeholder = st.profile === "agent" && cfg.agent_ttl_days > 0 ? `${cfg.agent_ttl_days} (0 = never)` : "never (0)";
     add(clear(rcRow), st.profile === "personal" ? h("div", { class: "row" },
       h("label", { class: "check" }, rc, "Start a Claude Remote Control server"), h("div", { style: "width:260px" }, rcMode),
       h("span", { class: "hint" }, "The sign-in needs a code; do it on the sandbox's Remote Control tab after.")) : null);
