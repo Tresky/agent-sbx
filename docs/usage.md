@@ -208,6 +208,43 @@ https://sbx-lab.sbx.internal:3000
 HTTPS needs the mkcert CA on your Mac. Without it, a sandbox serves `http://`
 only. `sbx doctor` checks it.
 
+### Share files
+
+Each sandbox serves its folder `~/share` to your Mac on port 7777. Use it to
+look at a file that the sandbox made: an HTML page, an image, a PDF or a
+report.
+
+In the sandbox:
+
+```
+sbx-share map.html                  link the file into ~/share, and print its URL
+sbx-share --copy report.pdf         a copy: later edits do not change it
+sbx-share --as demo.html out.html   ... under another name
+sbx-share --list                    what ~/share holds, with the URLs
+sbx-share --rm map.html             take it out; a linked file stays
+```
+
+On your Mac:
+
+```
+sbx files lab                       open the listing of ~/share in the browser
+```
+
+- The address of a file is `https://sbx-lab.sbx.internal:7777/map.html`. A
+  link keeps the address current: after an edit, reload the page.
+- The `sbx-files` service runs Caddy as `dev` on `127.0.0.1:7777`. The port
+  mirror adds https, as for any dev server.
+- The devices that reach the sandbox's ports reach the files: the devices of
+  your tailnet's members. The public internet does not. Only `sbx publish`
+  makes a public hostname.
+- Dotfiles are hidden. They are not listed, and a request for one gets a 404.
+- Claude Code in the sandbox knows `sbx-share` from its notes
+  ([The notes for Claude Code](#the-notes-for-claude-code)). Ask it to show
+  you a file, and it gives you the URL.
+- With `sidecar_ports = "ask"`, approve port 7777 one time, as any other port.
+- A sandbox from before this feature gets it with `sbx update`
+  ([Update a sandbox](#update-a-sandbox)).
+
 ### Previews
 
 `sbx publish` puts a port of an agent sandbox at a public hostname, behind
@@ -324,6 +361,10 @@ application with the hostname, so a bypass never outlives its preview.
 - The user is `dev`, with sudo and no password.
 - A project is in `~/code/<project>`.
 - The recipe's output is in `~/.local/state/sbx/recipe.log`.
+- `sbx-share <file>` shows a file to you in the browser
+  ([Share files](#share-files)).
+- `/etc/sbx/sandbox.env` holds the sandbox's name, address and profile, for a
+  script.
 - Every template has Node (nvm), Docker with compose, Caddy, Chrome (through
   `agent-browser`), Claude Code and herdr. It also has the components of its
   definition: Ruby, Go, Rust, Python, and so on. `cat /etc/sbx/template` in
@@ -376,6 +417,22 @@ sbx claude-token --remove        forget the token, and delete it from each sandb
 sandbox with `sidecar_claude = "direct"`: its agent can read it. Use a token
 that you can revoke in your claude.ai account settings.
 
+### The notes for Claude Code
+
+sbx writes notes about the sandbox into `~/.claude/CLAUDE.md` in each
+sandbox. Claude Code reads that file at the start of each session. The notes
+tell it these things:
+
+- the sandbox's name, profile and address;
+- how to show you a file (`sbx-share`) and a server (the port mirror);
+- what the network and the sidecar permit, and what to ask you for;
+- the tools of the template, the snapshots, and where the recipe's output is.
+
+The notes are between two markers. `sbx update` replaces the text between the
+markers and keeps the rest of the file, so you can add your own rules after
+them. The source is `template/files/claude-notes.md`. sbx keeps the sections
+for the sandbox's profile and settings, and fills in its names.
+
 ### Remote Control
 
 `claude remote-control` lets claude.ai/code and the Claude phone app drive a
@@ -421,6 +478,59 @@ Control when the sandbox has the full claude.ai login, else in a terminal. A
 session that you ended is not resumed. The resumed sessions run in their own
 tmux server: `sbx ssh lab`, then `tmux -L sbx-resume ls`.
 [architecture.md](architecture.md#claude-code) shows the boot, step by step.
+
+## Update a sandbox
+
+A new version of sbx can bring new files and services for the sandboxes.
+`sbx update` writes them into a sandbox that runs already, so you do not
+have to make the sandbox again.
+
+**Caution:** a change to the sidecar's scripts restarts the sidecar's proxy.
+A Claude reply or a git command in progress at that moment can stop.
+
+1. Pull the new version of sbx on your Mac.
+2. See what is out of date. This changes nothing:
+
+   ```
+   sbx update --all --check
+   ```
+
+3. Write the changes:
+
+   ```
+   sbx update --all          every running sandbox
+   sbx update lab            one sandbox
+   ```
+
+| Part | Files | After a change |
+|---|---|---|
+| shell | `~/.zshenv`, `~/.zshrc` | the next shell reads them |
+| mirror | `/usr/local/lib/sbx/sbx_mirror.py` | `sbx-mirror` restarts, and open forwarded connections drop |
+| recipe runner | `sbx-recipe-run`, `bash_env` | the next recipe uses them |
+| file server | the `sbx-files` unit and its Caddyfile | `sbx-files` restarts |
+| sbx-share | `/usr/local/bin/sbx-share` | nothing |
+| facts | `/etc/sbx/sandbox.env` | nothing |
+| notes | the sbx block in `~/.claude/CLAUDE.md` | the next Claude Code session reads them |
+| sidecar | the sidecar's scripts | the sidecar applies its firewall again and restarts its proxy |
+
+- It writes only the files that differ, and it restarts only the services
+  whose files changed. A second run changes nothing.
+- A recipe can append lines to `~/.zshenv` (the Rails example adds
+  `PGHOST`). The update keeps the lines after the part that sbx wrote. A
+  shell file that was changed in the middle stays as it is, and the update
+  names it. Merge that file by hand.
+- A sandbox made from a checkout with uncommitted changes can have a shell
+  file that no git version matches. The update then names that file too. A
+  sandbox from this version on keeps a copy of what sbx wrote, so the next
+  update finds the part that sbx wrote.
+- A stopped sandbox is skipped. Start it, then run `sbx update` again.
+- A rollback to a snapshot from before an update returns the old files. Run
+  `sbx update` again after it.
+- `sbx update` does not change the parts of the template: the packages, the
+  languages and the components. A change to those needs
+  `sbx template rebuild` and a new sandbox.
+- `sbx new` and `sbx fork` write the same files, so a new sandbox is
+  current.
 
 ## Fork a sandbox
 

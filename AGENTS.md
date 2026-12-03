@@ -16,7 +16,7 @@ in `README.md` and `docs/architecture.md` show how the parts connect.
 | What sbx is, and a map of the docs | `README.md` |
 | The whole path, from setup to an agent sandbox with Remote Control, a preview and no expiry | `docs/getting-started.md` |
 | The setup, step by step, with a check for each step | `docs/setup.md` |
-| Daily use: profiles, sandboxes, ports, Claude, snapshots | `docs/usage.md` |
+| Daily use: profiles, sandboxes, ports, shared files, Claude, updates, snapshots | `docs/usage.md` |
 | A project's recipe, manifest and pane layout (`.sandbox/`) | `docs/projects.md` |
 | Templates: which exist, and how to make or change one | `docs/templates.md` |
 | What an agent sandbox can reach, and why | `docs/security.md` |
@@ -39,6 +39,7 @@ in `README.md` and `docs/architecture.md` show how the parts connect.
 | `gw/` | the gateway container | dnsmasq, the nftables guard, Tailscale |
 | `sidecar/` | the sidecar VM of each agent sandbox | the credential proxy, the expose API, nftables, the cloudflared unit |
 | `template/` | the template VMs | the core build (`provision.sh`) and the components (`template/components/`) |
+| `sbxlib/runtime.py`, `template/files/` | the Mac, into each sandbox | the runtime layer: what `sbx new` and `sbx update` write into a sandbox, the notes for Claude Code (`claude-notes.md`) among them |
 | `templates/` | the Mac and the host | the template definitions; `templates/local/` is the user's own, not in git |
 | `sbxlib/templates.py` | the Mac and the host | reads a definition; the host runs it during a build |
 | `tailscale/` | the Tailscale admin console | the policy fragment |
@@ -78,13 +79,16 @@ A shared key (the domain, the bridges, the subnets, the IDs) belongs in
   - `sbx claude-token` without `--status` (it writes into every running sandbox)
   - `sbx git-token --push` and `--drop` (they change what a sandbox can reach, and
     restart its sidecar's proxy), `sbx repo clone` (it writes into a sandbox)
+  - `sbx update` without `--check` (it writes into sandboxes, and a change to
+    the sidecar's scripts restarts its proxy)
 - **These commands are safe to run at any time:** `sbx doctor`, `sbx guide`,
   `sbx list`, `sbx projects`, `sbx inputs <project>`, `sbx versions`,
   `sbx template list`, `sbx template show`, `sbx template components`,
   `sbx template export`, the listing forms `sbx publish <name>`,
   `sbx autostart <name> --status`, `sbx remote-control <name> --status`,
-  `sbx claude-token --status`, `sbx git-token --list` and `sbx repo list`, and
-  the unit tests.
+  `sbx claude-token --status`, `sbx git-token --list` and `sbx repo list`,
+  `sbx files <name>`, `sbx update --check` (with names or `--all`), and the
+  unit tests.
 - **The portal (`sbx web`) follows the same rules.** Do not use its API to
   make, change or remove a VM without the user's consent. Do not read the
   portal link in `~/.config/sbx/portal/url`: it holds the session token.

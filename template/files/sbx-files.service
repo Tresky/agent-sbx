@@ -1,0 +1,16 @@
+# sbx-files: the folder ~/share on 127.0.0.1:7777, for the user's Mac. A
+# systemd USER unit, so Caddy runs as dev and reads what dev can read: the
+# links that sbx-share puts in ~/share point into the home directory. The
+# system Caddy cannot read there. sbx-mirror adds https, as for any port.
+# sbx writes this file (sbxlib/runtime.py), and `sbx update` writes it again.
+[Unit]
+Description=sbx-files: ~/share on 127.0.0.1:7777
+
+[Service]
+ExecStartPre=/bin/mkdir -p %h/share
+ExecStart=/usr/bin/caddy run --adapter caddyfile --config %h/.config/sbx/files.Caddyfile
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

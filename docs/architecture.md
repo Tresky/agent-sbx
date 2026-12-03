@@ -549,12 +549,17 @@ sequenceDiagram
    when the guest agent reports an address first, connect by address, wait
    for cloud-init, start the DHCP-hostname unit, and move to the name as soon
    as dnsmasq has it.
-6. **Refresh.** `~/.zshenv`, `~/.zshrc` and `sbx_mirror.py` come from the
-   checkout, over the template's copies, so a fix to them reaches the next
-   sandbox without a template build. The mirror restarts only when its file
-   changed. The sidecar gets no refresh: its code comes from its template.
-7. **Certificate.** mkcert on the Mac, two files into the sandbox over SSH,
+6. **Certificate.** mkcert on the Mac, two files into the sandbox over SSH,
    then `caddy` and `sbx-mirror` restart.
+7. **The runtime layer.** The files that sbx owns in the VM come from the
+   checkout, over the template's copies: the shell files, `sbx_mirror.py`,
+   the recipe runner, `sbx-files` and `sbx-share`, `/etc/sbx/sandbox.env`
+   and the notes for Claude Code. A fix to them reaches the next sandbox
+   without a template build, and `sbx update` brings it to a sandbox that
+   runs already ([The runtime layer](#the-runtime-layer-and-sbx-update)).
+   This step comes after the certificate, because the notes name the scheme.
+   In `sbx new`, the sidecar gets no refresh: its code comes from its
+   template.
 8. **Claude Code.** The Claude token goes into `~/.config/sbx/claude.env`;
    with `sidecar_claude = proxy`, the sidecar's base URL and the placeholder
    go there instead, and the token stays in the sidecar.
@@ -579,6 +584,53 @@ sequenceDiagram
 
 A plain agent sandbox, with its sidecar, takes a few minutes on the reference
 host; most of it is the two clones and the sidecar's first boot.
+
+## The runtime layer, and `sbx update`
+
+A template caches the slow parts: the packages, the languages and the
+images. The small files that sbx owns in a VM are the runtime layer
+(`sbxlib/runtime.py`). `sbx new` and `sbx fork` write it, and `sbx update`
+writes it again into a sandbox that runs already.
+
+- One SSH call reads the state: the `sha256sum` of each file, and whether the
+  sandbox has a certificate. A file that does not exist prints no line, so a
+  new VM prints nothing.
+- A file that sbx alone writes is replaced when its digest differs.
+- A shell file can hold lines that a recipe appended. The update finds the
+  longest version that sbx wrote at the start of the file. It replaces that
+  version and keeps the rest. The known versions are this checkout's, the
+  ones in its git history, and the copy of what sbx last wrote, in
+  `~/.local/state/sbx/shell-base/`. The copy matters when you make a sandbox
+  from a checkout with uncommitted changes: no git history holds that
+  version. A file that starts with no known version was changed in the
+  middle: it stays, and the update names it. `sbx new` replaces the
+  template's copies whole, because nothing was added yet.
+- The notes are a block between two markers in `~/.claude/CLAUDE.md`. The rest
+  of the file stays.
+- Then each changed file is written, and only the services whose files
+  changed restart: `sbx-mirror` and `sbx-files`. An unchanged `sbx-files`
+  that is stopped stays stopped, because the user may have stopped it.
+- The sidecar's three scripts are compared in the same way. A change runs
+  `sbx-sidecar-apply`, which renders the firewall again and restarts the
+  proxy.
+
+**sbx-files.** A systemd user unit runs Caddy as `dev` on `127.0.0.1:7777`,
+with `~/share` as its root. It is a loopback listener like any dev server, so
+`sbx-mirror` gives it https on the routed address, and the firewall does not
+change. Three details matter:
+
+- It runs as `dev`, not in the system Caddy. `sbx-share` puts links in
+  `~/share` that point into the home directory, and the system Caddy cannot
+  read there.
+- Its site address is `:7777` with `bind 127.0.0.1`. A site address with a
+  host matches the `Host` header, and the mirror passes the browser's `Host`,
+  which is the sandbox's name.
+- It has no admin API (`admin off`), because the system Caddy holds port 2019.
+
+**The notes.** `template/files/claude-notes.md` holds sections between
+`<!-- if:<flag> -->` and `<!-- end -->`. The flags come from the profile and
+the settings: `agent` or `personal`, `sidecar`, `proxy`, `ask` and
+`ask-proxy`. A `{{name}}` placeholder takes the sandbox's own value.
 
 ## SSH
 
@@ -748,6 +800,9 @@ command to exactly those three calls on the original.
   one is cloned from the `sidecar` template on a new VLAN, with a new
   placeholder secret, and gets the current `sidecar/` files from the
   checkout.
+- **Its own name.** The copy has the original's `/etc/sbx/sandbox.env` and
+  notes. The runtime layer writes them again with the copy's name, and keeps
+  the lines that a recipe appended to the shell files.
 - **The copy is cleaned in quarantine.** It boots with the original's full
   claude.ai login on its disk and its Claude services enabled. With the
   internet, it would refresh that login and sign the original out. So the new
@@ -1017,6 +1072,10 @@ dependencies):
   pin stops the request before the token is sent;
 - `sbx git-token` and `sbx claude-token`: the token reaches its consumer on
   stdin only, and a bad token stores nothing;
+- the runtime layer (`tests/test_runtime.py`): a second `sbx update` changes
+  nothing, lines that a recipe appended to a shell file stay, a file changed
+  in the middle stays, the user's own `CLAUDE.md` text stays, and only the
+  services whose files changed restart; `sbx-share` (`tests/test_share.py`);
 - `sbx setup`: the values proposed for a new host, an existing host that keeps
   its values, the order of the host steps, `--local-only`, and the per-Mac token;
 - `sbx doctor`: the token scope;
@@ -1133,7 +1192,9 @@ template/
   components/               the optional parts that a definition lists
   seal.sh                   what must differ between clones is removed
   files/                    sbx_mirror.py and its unit, the DHCP-hostname unit,
-                            sbx-recipe-run, zshenv, zshrc, Caddyfile
+                            sbx-recipe-run, zshenv, zshrc, Caddyfile; the runtime
+                            layer's sbx-share, sbx-files.service, files.Caddyfile
+                            and claude-notes.md
 tailscale/policy.example.hujson
 sidecar/
   nftables.conf.tmpl        the sidecar's boundary; sbx-sidecar-apply renders it

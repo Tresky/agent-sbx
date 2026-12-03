@@ -94,6 +94,9 @@ The tables below list the problems that `sbx doctor` does not explain.
 | a port does not answer | the port is outside 1024 to 32767, or it is 2019, 9222 or 9229 | use another port, or change `/etc/sbx/mirror.toml` in the sandbox |
 | Rails refuses the request with "Blocked hosts" | the project overrides `config.hosts` | add `.<domain>` to `config.hosts` in development |
 | with `sidecar_ports = "ask"`, a port of an agent sandbox does not answer | the port is not approved | `curl -d '{"port": N}' http://sbx-<name>.<domain>:8081/approve` ([usage.md](usage.md)) |
+| `sbx files` says `has no sbx-files yet`, or `sbx-share` says `/etc/sbx/sandbox.env is missing` | the sandbox is older than the file server | `sbx update <name>` |
+| `sbx files` says `sbx-files is stopped` | someone stopped the service; `sbx update` leaves a stopped service alone | `sbx ssh <name> -- systemctl --user start sbx-files` |
+| `sbx update` says `~/.zshrc does not start with a version that sbx wrote` | someone changed the file in the middle, or sbx wrote it from a checkout with uncommitted changes | compare it with `template/files/zshrc`, and merge the two by hand. With no lines of your own in it: `sbx scp <name> template/files/zshrc /home/dev/.zshrc` |
 
 ## Previews
 
@@ -117,6 +120,7 @@ The tables below list the problems that `sbx doctor` does not explain.
 | `this is an API key` | `sbx claude-token` takes the subscription token | run `claude setup-token`, and paste its token |
 | `sbx remote-control` says `is an agent sandbox` | an agent sandbox gets the full claude.ai login only on request | `sbx remote-control <name> --allow-agent`; the agent can then read the login |
 | `Remote Control is only available when using Claude via api.anthropic.com` | `claude remote-control` was started in a shell of an agent sandbox, where the proxy's `ANTHROPIC_BASE_URL` is set | use `sbx remote-control`, which clears it |
+| the Artifact tool says `Artifacts need a claude.ai login` and names `ANTHROPIC_AUTH_TOKEN` | in an agent sandbox, the proxy's variables take priority over a claude.ai login | in the sandbox, `sbx-share <file>`, and open the URL ([usage.md](usage.md#share-files)); do not unset the variables |
 | the Claude sessions did not come back after a host reboot | the sandbox is not marked | `sbx autostart <name>`; `sbx autostart <name> --status` shows what it would resume |
 
 ## The tests

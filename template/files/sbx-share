@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+"""sbx-share: show files to the user. It puts each file in ~/share, which the
+sbx-files service serves to the user's Mac, and prints the URL of each.
+
+    sbx-share FILE...           link each file or folder into ~/share
+    sbx-share --copy FILE...    copy instead: later edits do not change the copy
+    sbx-share --as NAME FILE    one file under another name
+    sbx-share --list            what ~/share holds, with the URLs
+    sbx-share --rm NAME...      take entries out of ~/share (a linked file stays)
+    sbx-share --url             the address of the folder's listing
+
+A link keeps its URL current: after an edit, a reload shows the new file.
+Only the user's own devices reach the address, through their tailnet; the
+public internet cannot. /etc/sbx/sandbox.env holds the name and the port,
+and sbx writes it (sbxlib/runtime.py).
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import socket
+import sys
+import urllib.parse
+from pathlib import Path
+
+FACTS = "/etc/sbx/sandbox.env"
+CERT = "/etc/sbx/tls/cert.pem"
+
+
+class ShareError(Exception):
+    pass
+
+
+def read_facts(path: str = FACTS) -> dict[str, str]:
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        raise ShareError(f"{path} is missing. On the Mac, run: sbx update <name>") from None
+    facts = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line and not line.startswith("#") and "=" in line:
+            key, _, value = line.partition("=")
+            facts[key.strip()] = value.strip().strip("'\"")
+    return facts
+
+
+def base_url(facts: dict[str, str], https: bool) -> str:
+    fqdn, port = facts.get("SBX_FQDN", ""), facts.get("SBX_FILES_PORT", "")
+    if not fqdn or not port.isdigit():
+        raise ShareError(f"{FACTS} has no SBX_FQDN or SBX_FILES_PORT. On the Mac, run: sbx update <name>")
+    return f"{'https' if https else 'http'}://{fqdn}:{port}/"
+
+
+def url_for(base: str, name: str, is_dir: bool) -> str:
+    return base + urllib.parse.quote(name) + ("/" if is_dir else "")
+
+
+def check_name(name: str) -> None:
+    if not name or name in (".", "..") or "/" in name:
+        raise ShareError(f"{name!r} is not a file name")
+    if name.startswith("."):
+        raise ShareError(f"{name}: sbx-files hides dotfiles. Give it another name: sbx-share --as NAME FILE")
+
+
+def share(paths: list[str], share_dir: Path, *, copy: bool = False, as_name: str | None = None,
+          home: Path | None = None) -> list[tuple[str, Path]]:
+    """Put each path in share_dir, as a link or as a copy. Returns each name
+    and its entry in share_dir."""
+    if as_name is not None and len(paths) != 1:
+        raise ShareError("--as takes exactly one file")
+    home = (home or Path.home()).resolve()
+    share_dir.mkdir(parents=True, exist_ok=True)
+    root = share_dir.resolve()
+    out = []
+    for raw in paths:
+        src = Path(raw).expanduser()
+        if not src.exists():
+            raise ShareError(f"{raw}: no such file or folder")
+        src = src.resolve()
+        if src in (home, Path("/")) or src == root or root.is_relative_to(src):
+            raise ShareError(f"{raw}: share a file or a subfolder, not {src}")
+        name = as_name or src.name
+        check_name(name)
+        dest = share_dir / name
+        if os.path.lexists(dest):
+            if not dest.is_symlink() and dest.resolve() == src:
+                out.append((name, dest))  # it is in the folder already
+                continue
+            if dest.is_symlink() or dest.is_file():
+                dest.unlink()
+            else:
+                raise ShareError(f"~/share/{name} is a folder. Remove it first (sbx-share --rm {name}), "
+                                 "or pick another name with --as")
+        if not copy:
+            dest.symlink_to(src)
+        elif src.is_dir():
+            shutil.copytree(src, dest, symlinks=True)
+        else:
+            shutil.copy2(src, dest)
+        out.append((name, dest))
+    return out
+
+
+def remove(names: list[str], share_dir: Path) -> list[str]:
+    """Take entries out of share_dir. A link goes, and its file stays."""
+    gone = []
+    for name in names:
+        check_name(name)
+        dest = share_dir / name
+        if dest.is_symlink() or dest.is_file():
+            dest.unlink()
+        elif dest.is_dir():
+            shutil.rmtree(dest)
+        else:
+            raise ShareError(f"~/share/{name}: not there")
+        gone.append(name)
+    return gone
+
+
+def entries(share_dir: Path) -> list[tuple[str, str, bool]]:
+    """(name, what it is, is a folder) for each visible entry, by name."""
+    out = []
+    if not share_dir.is_dir():
+        return out
+    for entry in sorted(share_dir.iterdir(), key=lambda p: p.name):
+        if entry.name.startswith("."):
+            continue
+        what = f"-> {os.readlink(entry)}" if entry.is_symlink() else "(a copy)"
+        out.append((entry.name, what, entry.is_dir()))
+    return out
+
+
+def server_answers(port: int, timeout: float = 1.0) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="sbx-share", description=__doc__.split("\n\n")[0],
+                                 epilog=__doc__.split("\n\n", 1)[1],
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("paths", nargs="*", metavar="FILE", help="files or folders (with --rm: names in ~/share)")
+    ap.add_argument("--copy", action="store_true", help="copy instead of a link")
+    ap.add_argument("--as", dest="as_name", metavar="NAME", help="the name in ~/share (one file)")
+    how = ap.add_mutually_exclusive_group()
+    how.add_argument("--list", action="store_true", help="what ~/share holds, with the URLs")
+    how.add_argument("--rm", action="store_true", help="take these names out of ~/share")
+    how.add_argument("--url", action="store_true", help="the address of the listing")
+    args = ap.parse_args(argv)
+    share_dir = Path.home() / "share"
+    try:
+        facts = read_facts()
+        base = base_url(facts, os.path.exists(CERT))
+        if args.url:
+            print(base)
+        elif args.list:
+            for name, what, is_dir in entries(share_dir):
+                print(f"{url_for(base, name, is_dir)}  {what}")
+        elif args.rm:
+            if not args.paths:
+                raise ShareError("--rm needs the names to remove (sbx-share --list shows them)")
+            for name in remove(args.paths, share_dir):
+                print(f"removed ~/share/{name}")
+        elif not args.paths:
+            ap.print_usage(sys.stderr)
+            print(f"the folder's listing: {base}", file=sys.stderr)
+            return 2
+        else:
+            for name, dest in share(args.paths, share_dir, copy=args.copy, as_name=args.as_name):
+                print(url_for(base, name, dest.is_dir()))
+        if not args.rm and not server_answers(int(facts["SBX_FILES_PORT"])):
+            print(f"sbx-share: warning: sbx-files does not answer on 127.0.0.1:{facts['SBX_FILES_PORT']}. "
+                  "Start it: systemctl --user enable --now sbx-files", file=sys.stderr)
+        return 0
+    except ShareError as exc:
+        print(f"sbx-share: error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

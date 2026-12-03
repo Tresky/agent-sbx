@@ -26,6 +26,9 @@ path, a git URL, or a name that `sbx projects` lists.
 | `sbx list` | every sandbox: name, profile, template, project, status, VM ID, expiry, start at boot, address |
 | `sbx ssh <name> [--sidecar] [-- command]` | a shell in the sandbox, or one command. `--sidecar`: the sandbox's sidecar instead (the sandbox's name, port 2222). |
 | `sbx scp <name> [-r] <local path>... <path in the sandbox>` | copy files into the sandbox, with the options of `sbx ssh` (no agent forwarding). `-r`: directories. |
+| `sbx files <name> [--no-open]` | prints the address of the sandbox's `~/share`, which `sbx-files` serves on port 7777, and opens it in the browser. `--no-open` prints it only. It changes nothing. See [Share files](usage.md#share-files). |
+| `sbx update <name>... [--check]` | writes sbx's runtime layer from this checkout into running sandboxes: the shell files, the port mirror, `sbx-files`, `sbx-share`, `/etc/sbx/sandbox.env`, the notes for Claude Code, and the sidecar's scripts. It changes only what differs, and restarts only the services that changed. `--check` shows what is out of date and changes nothing. See [Update a sandbox](usage.md#update-a-sandbox). |
+| `sbx update --all [--check]` | the same, for every running sandbox; a stopped one is skipped |
 | `sbx snap <name> [label] [--ram]` | takes a snapshot of the sandbox and its sidecar, which keep running. The default label is `clean`. `--ram` saves the memory too, so a rollback resumes them as they were. |
 | `sbx rollback <name> [label]` | returns the sandbox and its sidecar to a snapshot. The default label is `clean`. |
 | `sbx autostart <name>` | the sandbox and its sidecar start at host boot, and the Claude Code sessions live in it are resumed after one. Nothing running is restarted. See [After a host reboot](usage.md#after-a-host-reboot). |
@@ -301,6 +304,12 @@ secret, never the value.
 | `/etc/sbx/mirror.toml` | optional: the ports that the port mirror skips or forces |
 | `/etc/sbx/template` | the template of the sandbox: its name, fingerprint and components |
 | `/usr/local/bin/sbx-recipe-run` | runs a recipe: `sbx-recipe-run <dir> <script> [env-file]` |
+| `/etc/sbx/sandbox.env` | the sandbox's facts for a script: `SBX_NAME`, `SBX_HOSTNAME`, `SBX_FQDN`, `SBX_PROFILE`, `SBX_FILES_PORT`, `SBX_PORTS`, and `SBX_SIDECAR` with a sidecar |
+| `~/share` | the folder that `sbx-files` serves on port 7777 |
+| `~/.local/state/sbx/shell-base/` | `zshenv` and `zshrc` as sbx last wrote them: the base from which `sbx update` keeps the lines added after them |
+| `/usr/local/bin/sbx-share` | `sbx-share <file>...` links each file into `~/share` and prints its URL. `--copy`, `--as NAME`, `--list`, `--rm NAME...`, `--url`. |
+| `~/.config/systemd/user/sbx-files.service`, `~/.config/sbx/files.Caddyfile` | `sbx-files`: a user unit that runs Caddy as `dev` on `127.0.0.1:7777`. The port mirror adds https. |
+| `~/.claude/CLAUDE.md` | between the `sbx:begin` and `sbx:end` markers: the notes for Claude Code about the sandbox. `sbx update` replaces that block and keeps the rest of the file. |
 
 ### Proxmox tags on a sandbox
 

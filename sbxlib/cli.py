@@ -30,6 +30,7 @@ from . import names
 from . import previews as previews_mod
 from . import projects as projects_mod
 from . import remotecontrol
+from . import runtime
 from . import secretstore
 from . import sessions as sessions_mod
 from . import templates as templates_mod
@@ -298,6 +299,7 @@ A SANDBOX, FROM START TO END
   sbx new lab --git work --repo api    no project: its git tokens and repos (usage.md)
   sbx ssh lab                          a shell        (or: ssh sbx-lab)
   sbx scp lab ./f.txt /home/dev/f.txt  copy a file into it (-r: a directory)
+  sbx update lab  /  sbx files lab     sbx's newest files, into it  /  its ~/share in the browser
   sbx herdr lab                        put it in your herdr sidebar (done by `new` too)
   sbx layout app --replace             the project's .sandbox/herdr.toml panes, again
   sbx remote-control lab               Claude Code Remote Control (agent: --allow-agent)
@@ -325,10 +327,9 @@ TEMPLATES
                                        the host's root password)
 
 INSIDE A SANDBOX
-  User {user}, sudo with no password, the project in ~/code/<project>.
-  A dev server on 127.0.0.1:<port> is reachable from your Mac at
-  https://sbx-<name>.{domain}:<port>, with no bind option.
-  A database published by Docker is reachable on its port the same way.
+  User {user}, sudo with no password, the project in ~/code/<project>. A server
+  on 127.0.0.1:<port> (or from Docker) is at https://sbx-<name>.{domain}:<port>.
+  `sbx-share <file>` serves a file on port {files_port}. ~/.claude/CLAUDE.md says the rest.
 
 ON THE PROXMOX HOST
   Three things that are not sandboxes. `sbx setup` made them, and they stay.
@@ -363,7 +364,8 @@ def guide_text(cfg: Config) -> str:
                         docs=str(REPO_ROOT / "docs").replace(home, "~"),
                         gw_ctid=cfg.gw_ctid, gw_host=cfg.gw_hostname, template_pool=cfg.template_pool,
                         agent_bridge=cfg.agent_bridge, personal_bridge=cfg.personal_bridge,
-                        agent_net=cfg.agent_net, personal_net=cfg.personal_net)
+                        agent_net=cfg.agent_net, personal_net=cfg.personal_net,
+                        files_port=runtime.FILES_PORT)
 
 
 def cmd_guide(args, cfg: Config, runner: Runner, api=None) -> int:
@@ -1409,12 +1411,8 @@ def _sidecar_env(cfg: Config, hostname: str, git_host: str, quarantine: bool = F
 def _refresh_sidecar_files(sc: Vm) -> None:
     """The sidecar's scripts from THIS checkout, over the template's copies,
     so a fix under sidecar/ reaches it without a template build."""
-    from .config import REPO_ROOT
-    src = REPO_ROOT / "sidecar"
-    sc.put((src / "sbx-sidecar-apply").read_bytes(), "/usr/local/bin/sbx-sidecar-apply", mode="0755", sudo=True)
-    sc.put((src / "nftables.conf.tmpl").read_bytes(), "/usr/local/lib/sbx/sidecar-nftables.tmpl", sudo=True,
-           mode="0644")
-    sc.put((src / "sidecar.py").read_bytes(), "/usr/local/lib/sbx/sidecar.py", mode="0644", sudo=True)
+    for it in runtime.sidecar_items():
+        sc.put(it.data, it.dest, mode=it.mode, sudo=it.sudo)
 
 
 def _provision_sidecar(cfg: Config, runner: Runner, pve: Pve, node: str, vmid: int, hostname: str,
@@ -1758,9 +1756,10 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
     info("waiting for the sandbox")
     vm = _connect(cfg, runner, pve, node, vmid, hostname, by_name_only=sidecar)
     vm.run("cloud-init status --wait >/dev/null 2>&1 || true")
-    _refresh_shell_files(vm)
 
     https = _install_cert(cfg, runner, vm)
+    # After the certificate: the notes for Claude and sbx-share name the scheme.
+    _runtime(vm, cfg, hostname, profile, fresh=True)
     if claude:
         # Before the recipe and the 'clean' snapshot: a rollback keeps the sign-in.
         if sidecar and cfg.sidecar_claude == "proxy":
@@ -1820,23 +1819,19 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
     print(f"  ssh    sbx ssh {args.name}        (or: ssh {hostname})")
     print(f"  herdr  in your herdr sidebar     (a full window: sbx herdr {args.name} --attach)")
     print(f"  web    {scheme}://{cfg.fqdn(hostname)}:<port>")
+    print(f"  files  {runtime.files_url(cfg, hostname, https)}   (in the sandbox: sbx-share <file>)")
     return 1 if code else 0
 
 
-def _refresh_shell_files(vm: Vm) -> None:
-    """The dev user's zshenv and zshrc, and the port mirror, from THIS
-    checkout, over the template's copies. The template is a cache of the
-    slow parts; these files are cheap, and a fix to them must reach the next
-    sandbox at once, the way the recipe runner does, not wait for a template
-    build. The mirror is restarted only when its file changed."""
-    from .config import REPO_ROOT
-    files = REPO_ROOT / "template" / "files"
-    for name in ("zshenv", "zshrc"):
-        vm.put((files / name).read_bytes(), f".{name}", mode="0644")
-    lib = "/usr/local/lib/sbx/sbx_mirror.py"
-    vm.put((files / "sbx_mirror.py").read_bytes(), lib + ".new", mode="0644", sudo=True)
-    vm.run(f"sudo sh -c 'if cmp -s {lib}.new {lib}; then rm -f {lib}.new; "
-           f"else mv {lib}.new {lib} && systemctl restart sbx-mirror; fi'", check=False)
+def _runtime(vm: Vm, cfg: Config, hostname: str, profile: str, **kw) -> runtime.Report:
+    """runtime.apply, with its warnings printed."""
+    report = runtime.apply(vm, cfg, hostname, profile, **kw)
+    for path in report.kept:
+        warn(f"{hostname}: {path} does not start with a version that sbx wrote, so sbx left it as it is. "
+             f"Compare it with template/files/{path.rsplit('/', 1)[-1].lstrip('.')}, and merge by hand")
+    for note in report.warnings:
+        warn(f"{hostname}: {note}")
+    return report
 
 
 def _connect(cfg: Config, runner: Runner, pve: Pve, node: str, vmid: int, hostname: str,
@@ -2226,6 +2221,8 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
            mode="0644", sudo=True)
     sc.run("sudo sbx-sidecar-apply", capture=False)
     _install_cert(cfg, runner, vm)
+    # The copy holds the original's name in its facts and its notes.
+    _runtime(vm, cfg, new_host, "agent")
     if not args.no_herdr:
         _herdr_add(runner, new_host)
     # 6. The original's snapshot is not needed by a full copy.
@@ -2238,6 +2235,70 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
     print(f"  ssh    sbx ssh {args.new_name}")
     print(f"  Claude Code in it has no claude.ai login. Remote Control: sbx remote-control {args.new_name} --allow-agent")
     print("  a conversation of the original continues there as a branch: claude --resume <id>")
+    return 0
+
+
+def cmd_update(args, cfg: Config, runner: Runner, api=None) -> int:
+    """sbx's runtime layer (runtime.py) into sandboxes that run already: the
+    shell files, the port mirror, sbx-files and sbx-share, the facts, the
+    notes for Claude Code, and the sidecar's scripts. No VM is made or
+    restarted. A change to the template itself needs a new sandbox."""
+    pve = _pve(cfg, runner, api)
+    if args.all and args.names:
+        raise InputError("name sandboxes or pass --all, not both")
+    if args.all:
+        boxes = pve.sandboxes()
+    elif args.names:
+        boxes = [pve.require(names.hostname(n)) for n in args.names]
+    else:
+        raise InputError("name the sandboxes to update, or pass --all")
+    sidecars = pve.sidecars()
+    failed = 0
+    for box in boxes:
+        host = box.hostname
+        if box.status != "running":
+            info(f"{host}: {box.status or 'not running'}; skipped. Start it, then: "
+                 f"sbx update {host.removeprefix('sbx-')}")
+            failed += 0 if args.all else 1
+            continue
+        try:
+            report = _runtime(Vm(cfg, runner, host), cfg, host, box.profile, check=args.check)
+            parts = list(report.changed)
+            if host in sidecars:
+                sc = Vm(cfg, runner, host, port=SIDECAR_SSH_PORT, alias=sidecar_alias(cfg, host))
+                if runtime.apply_sidecar(sc, check=args.check):
+                    parts.append("sidecar" if args.check else "sidecar (its proxy restarted)")
+        except (CommandError, VmError) as exc:
+            warn(f"{host}: {exc}")
+            failed += 1
+            continue
+        if not parts:
+            print(f"{host}: up to date")
+        else:
+            print(f"{host}: {'out of date' if args.check else 'updated'}: {', '.join(parts)}")
+    return 1 if failed else 0
+
+
+def cmd_files(args, cfg: Config, runner: Runner, api=None) -> int:
+    """The address of a sandbox's ~/share, which sbx-files serves; open it."""
+    hostname = names.hostname(args.name)
+    box = _pve(cfg, runner, api).require(hostname)
+    if box.status != "running":
+        raise VmError(f"{hostname} is {box.status or 'not running'}; start it first")
+    found = Vm(cfg, runner, hostname).run(
+        f"test -e {runtime.CERT} && echo cert; test -e .config/systemd/user/sbx-files.service && echo unit; "
+        "systemctl --user is-active -q sbx-files && echo active; true").stdout.split()
+    if "unit" not in found:
+        raise VmError(f"{hostname} has no sbx-files yet. Run: sbx update {args.name}")
+    url = runtime.files_url(cfg, hostname, "cert" in found)
+    print(url)
+    if "active" not in found:
+        warn(f"sbx-files is stopped. Start it: sbx ssh {args.name} -- systemctl --user start sbx-files")
+        return 1
+    if not args.no_open:
+        opener = shutil.which("open" if sys.platform == "darwin" else "xdg-open")
+        if opener is not None:
+            runner.run([opener, url], check=False)
     return 0
 
 
@@ -2551,6 +2612,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("-r", "--recursive", action="store_true", help="copy directories")
     s.add_argument("paths", nargs="+", metavar="path", help="one or more local files, then the destination in the sandbox")
     s.set_defaults(fn=cmd_scp)
+
+    s = sub.add_parser("files", help="the address of a sandbox's shared folder (~/share), opened in the browser")
+    s.add_argument("name")
+    s.add_argument("--no-open", action="store_true", help="print the link; do not open the browser")
+    s.set_defaults(fn=cmd_files)
+
+    s = sub.add_parser("update", help="write sbx's current files and services into running sandboxes; no new VM")
+    s.add_argument("names", nargs="*", metavar="NAME")
+    s.add_argument("--all", action="store_true", help="every running sandbox")
+    s.add_argument("--check", action="store_true", help="show what is out of date, and change nothing")
+    s.set_defaults(fn=cmd_update)
 
     s = sub.add_parser("herdr", help="put the sandbox in your herdr sidebar (or --attach: a full window on it)")
     s.add_argument("name")

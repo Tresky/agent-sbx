@@ -418,7 +418,7 @@ class NewTest(unittest.TestCase):
         to_vm = [d for h, d in writes if h == "dev@sbx-px.sbx.internal"]
         self.assertIn(b"claude=sk-ant-oat01-real\ngithub=\ngit_user=x-access-token\n", to_sidecar)
         self.assertFalse([d for d in to_vm if b"sk-ant-oat01-real" in d], "the real token never enters the sandbox")
-        env = next(d for d in to_vm if b"ANTHROPIC_BASE_URL" in d)
+        env = next(d for d in to_vm if b"export ANTHROPIC_BASE_URL" in d)
         self.assertIn(b"export ANTHROPIC_BASE_URL=http://10.79.0.1:8080\nexport ANTHROPIC_AUTH_TOKEN=", env)
         self.assertFalse([e for e in events if "sk-ant-oat01-real" in " ".join(map(str, e))])
 
