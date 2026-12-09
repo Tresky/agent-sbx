@@ -30,7 +30,7 @@ trap 'code=$?; [[ $code -eq 0 || -e /var/lib/sbx/provision.ok || -e /var/lib/sbx
 # user and its components, and none of the core. The sidecar template is bare.
 BARE="${SBX_TEMPLATE_BARE:-0}"
 # The tools that the final check requires. A component adds its own.
-CHECK_TOOLS="node claude herdr rex agent-browser aws"
+CHECK_TOOLS="node claude herdr rex sheprd-acp agent-browser aws"
 [[ "$BARE" == 1 ]] && CHECK_TOOLS=""
 
 step() { printf '\n\033[1m=== %s ===\033[0m\n' "$*"; }
@@ -224,6 +224,13 @@ step "rex"
 # The server side of the Rex app, as herdr's is of herdr. The script is shared
 # with `sbx rex`, which installs Rex in a sandbox from an older template.
 sh "$FILES/install-rex.sh"
+
+step "sheprd-acp"
+# The chat program of Sheprd, the herdr app: Sheprd runs it over SSH to show an
+# agent here as a chat. The script checks the release against Sheprd's signed
+# manifest. It stays in the template, so a sandbox can run it again to update.
+install -m 0755 "$FILES/install-sheprd-acp.sh" /usr/local/lib/sbx/install-sheprd-acp.sh
+as_user_retry 'sh /usr/local/lib/sbx/install-sheprd-acp.sh'
 
 step "aws cli"
 # The zip from AWS: the packages of the distributions are older. --update lets a

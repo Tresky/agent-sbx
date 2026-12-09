@@ -367,9 +367,9 @@ application with the hostname, so a bypass never outlives its preview.
 - `/etc/sbx/sandbox.env` holds the sandbox's name, address and profile, for a
   script.
 - Every template has Node (nvm), Docker with compose, Caddy, Chrome (through
-  `agent-browser`), Claude Code and herdr. It also has the components of its
-  definition: Ruby, Go, Rust, Python, and so on. `cat /etc/sbx/template` in
-  the sandbox shows which.
+  `agent-browser`), Claude Code, herdr, Rex and `sheprd-acp`. It also has the
+  components of its definition: Ruby, Go, Rust, Python, and so on.
+  `cat /etc/sbx/template` in the sandbox shows which.
 - Rails and Vite accept the sandbox's name as a `Host` header with no change
   in the project. A preview's hostname needs the step in
   [Previews](#previews).
@@ -434,6 +434,31 @@ Mac or phone. Keep Remote Control off in the Rex app on each device
 In Rex, the project's panes are a session of their own, with the name of the
 layout's `tab`. A Claude Code session in a Rex pane comes back in that pane
 after a reboot: Rex resumes it, not `sbx autostart`.
+
+### Sheprd chats
+
+Sheprd, the herdr app on the Mac, can show an agent in a sandbox as a chat
+instead of a terminal. It runs `sheprd-acp` in the sandbox over SSH. Every
+template has `sheprd-acp`, and sbx sets up nothing more. In Sheprd, select the
+sandbox's machine and start a chat.
+
+The template has the release that was the latest when the template was built.
+To update it, run the template's script in the sandbox:
+
+```
+sh /usr/local/lib/sbx/install-sheprd-acp.sh
+```
+
+A sandbox from an older template does not have that script. Send it from the
+repository on your Mac:
+
+```
+ssh sbx-lab sh -s < template/files/install-sheprd-acp.sh
+```
+
+The script installs the file only when Sheprd's update key signed the
+release's list of builds. [architecture.md](architecture.md#the-templates)
+explains the check.
 
 ## Claude Code
 

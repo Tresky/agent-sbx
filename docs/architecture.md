@@ -668,7 +668,9 @@ reach the sandbox through its SSH config alias, `sbx-<name>`.
 herdr on the Mac keeps "saved machines": one window, a sidebar with Local and
 each SSH machine. `sbx new` runs `herdr machine add sbx-<name>`, and `sbx rm`
 removes the machine. herdr starts its server side itself; the template holds
-the binary.
+the binary. Sheprd, the herdr app, shows the same machines, and it shows an
+agent as a chat through `sheprd-acp` in the sandbox
+([The templates](#the-templates) explains its install).
 
 Rex keeps "hosts" in your home server, so the Mac app and the phone app see
 the same list. sbx adds no host. The Mac app (Rex 1.0) shows only the hosts
@@ -966,6 +968,8 @@ has unless its definition is `bare`:
 - Chrome through `agent-browser`, with Playwright's system libraries;
 - Claude Code, herdr and Rex (`template/files/install-rex.sh`; no Rex server
   runs in the template);
+- `sheprd-acp`, the chat program of Sheprd, in `~/.local/bin`
+  (`template/files/install-sheprd-acp.sh`, below);
 - oh-my-zsh, as a plain clone in `~/.oh-my-zsh`;
 - `sbx-mirror`, the DHCP-hostname unit, `sbx-recipe-run`, and a `~/.zshenv`
   that loads `nvm` and the PATH for every shell, including the
@@ -991,6 +995,26 @@ credentials. A sandbox
 has no metadata service, and the sidecar's firewall drops its address, so a call
 with no key or no region waits 2 to 4 s for it. `/etc/environment` therefore
 sets `AWS_EC2_METADATA_DISABLED=true`.
+
+**sheprd-acp.** Sheprd is the herdr app on the Mac (it was Herdr GPUI). To
+show an agent in a sandbox as a chat, it runs `sheprd-acp` there over SSH. It
+looks in `~/.herdr/bin`, `~/.cargo/bin`, `~/.local/bin` and the PATH. The core
+installs the latest release, and the script trusts Sheprd's update key, not
+GitHub:
+
+1. The release file holds `host-chat-manifest.json`, with the SHA-256 of each
+   build, and an Ed25519 signature of it.
+2. The script checks that signature with the public key that the Sheprd app
+   embeds. The Herdr app from before the rename embeds the same key.
+3. It checks that the manifest names the release, and that the build has the
+   SHA-256 of the manifest.
+4. Only then does it install the build. A failed check installs nothing and
+   stops the build.
+
+Sheprd makes the same check when it copies `sheprd-acp` to a host itself. The
+script stays in `/usr/local/lib/sbx`, so `sh
+/usr/local/lib/sbx/install-sheprd-acp.sh` in a sandbox updates the copy there.
+No chat and no service starts in the template.
 
 The user `dev` has zsh, sudo with no password, `~/code`, and lingering on,
 because herdr and an agent run for hours with no login session.
@@ -1131,7 +1155,8 @@ dependencies):
 - the template definitions: every shipped preset loads, the settings become
   build variables, a local file wins, each mistake is refused, the derived
   versions come after the definition's own, the fingerprint follows exactly
-  what goes into a template, and bash reads the host entry point's output;
+  what goes into a template, bash reads the host entry point's output, and
+  the core installs `sheprd-acp` only after the signature check;
   `sbx template` passes the right steps to the host (`tests/test_template.py`);
 - the template build's shell helpers, run under their own `set -euo pipefail`
   with a stub `pvesh` and `qm`: `build.conf` carries each value whole and

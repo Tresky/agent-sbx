@@ -202,6 +202,21 @@ class DefinitionTest(Repo):
             self.assertRegex(full, rf"\b{package}\b")
         self.assertIn('echo "AWS_EC2_METADATA_DISABLED=true" >> /etc/environment', text)
 
+    def test_the_core_installs_sheprd_acp_only_after_the_vendor_signature(self):
+        text = (self.root / "template" / "provision.sh").read_text()
+        core = text[text.index('step "docker"'):text.index("fi  # the core")]
+        # The script stays in the template, so a sandbox can run it again.
+        self.assertIn('install -m 0755 "$FILES/install-sheprd-acp.sh" /usr/local/lib/sbx/install-sheprd-acp.sh', core)
+        self.assertIn("as_user_retry 'sh /usr/local/lib/sbx/install-sheprd-acp.sh'", core)
+        self.assertRegex(text, r'(?m)^CHECK_TOOLS="[^"]*\bsheprd-acp\b[^"]*"$')
+        script = (self.root / "template" / "files" / "install-sheprd-acp.sh").read_text()
+        # Sheprd's update key, as the Sheprd app embeds it, is the only trust anchor.
+        self.assertIn("MCowBQYDK2VwAyEAPBcjyJ40Ht9QsVWiyVH2CQpK131WwRBjnFmtSwhDWS8=", script)
+        # The signature and the SHA-256 are checked before anything is installed.
+        installed = script.index('install -m 0755 "$tmp/$target/sheprd-acp"')
+        self.assertLess(script.index("openssl pkeyutl -verify"), installed)
+        self.assertLess(script.index('if [ "$got" != "$want" ]'), installed)
+
     def test_the_host_entry_point_prints_what_bash_reads(self):
         # The host runs the module as a script: no sbxlib import may be needed.
         (self.root / "sbxlib").mkdir()
