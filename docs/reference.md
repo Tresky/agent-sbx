@@ -93,9 +93,11 @@ Options of `sbx new`:
 | `sbx cloudflare-setup --account-id ID --zone DOMAIN --email ADDRESS [--email ...] [--session HOURS] [--token-env VAR] [--stdin] [--access-only] [--dry-run]` | makes a Cloudflare account ready for `sbx publish`: checks the token, the domain and Zero Trust, adds the One-time PIN login, makes the policy `sbx: me` and the wildcard Access application, stores the token and writes the settings. Idempotent. The token comes from `$CLOUDFLARE_API_TOKEN` (or `--token-env`), `--stdin`, or a prompt. `--access-only`: the policy only, no token stored. |
 | `sbx cloudflare-setup --token-guide` | how to make the API token: the one for sbx, and one for access control only |
 | `sbx cloudflare-token [--stdin] [--remove]` | stores the Cloudflare API token that `sbx publish` uses, and sets `cloudflare_token_command` |
-| `sbx publish <name> <port> [--policy P] [--host LABEL] [--plain]` | publishes a port of an agent sandbox at `https://<label>.<preview_zone>`, behind Cloudflare Access. The default label is `<name>-<port>`; the default policy is `me`. `--plain`: the server speaks plain http on `0.0.0.0`, though the sandbox has a certificate. See [Previews](usage.md#previews). |
+| `sbx publish <name> <port> [--policy P ...] [--host LABEL] [--plain]` | publishes a port of an agent sandbox at `https://<label>.<preview_zone>`, behind Cloudflare Access. The default label is `<name>-<port>`. `--policy` is repeatable; the default is `me`, and `me` always stays, so you keep your access. Run it again with other policies to change who may open a published hostname: then only Cloudflare Access changes, not the route or the tunnel. `--plain`: the server speaks plain http on `0.0.0.0`, though the sandbox has a certificate. See [Previews](usage.md#previews). |
 | `sbx publish <name>` | lists what a sandbox publishes, and the policy of each |
 | `sbx publish <name> <port> --off` | withdraws it (`--host LABEL --off` for a label of your own). The last one removes the tunnel too. |
+| `sbx previews` | lists every preview of every sandbox, and who may open each. It marks a preview whose sandbox is gone (`sbx gc` withdraws those). |
+| `sbx previews --sync` | brings each `sbx: <name>` policy at Cloudflare up to date with `previews.toml`, after you change its emails. It makes no new policy, and it names a policy at Cloudflare that `previews.toml` lacks. |
 
 ### Templates
 
@@ -266,10 +268,11 @@ the pane layout (`.sandbox/herdr.toml`).
 | `bindings/` | the project bindings |
 | `projects.toml` | the project registry |
 | `claude-token.toml` | the date of the Claude token. The token itself is in the secret store. |
-| `previews.toml` | who may open a preview: one `[policy.<name>]` per policy, with `emails` and `email_domains` only. `[policy.me]` is required; it is the default. |
+| `previews.toml` | who may open a preview: one `[policy.<name>]` per policy, with `emails` and `email_domains` only. `[policy.me]` is required; it is the default. The portal's Previews page writes it again from its list (with no comments of yours), then runs `sbx previews --sync`. |
 | `secrets/` | the secret store off macOS: one file per secret, this user only (0700, the files 0600) |
 | `portal/url` | the link of the running portal, with its session token. `sbx web` removes it when it stops. |
 | `portal/jobs/` | the record of each portal job: its command and its output. The last 300 are kept. |
+| `portal/upgrades.json` | the newest releases that the Upgrades page read, each with its time. An answer is used for six hours. |
 
 ### In the repository, not in git
 

@@ -190,12 +190,33 @@ class Previews:
         return [a for a in self._apps()
                 if any(n == fqdn or n.startswith(fqdn + "/") for n in names(a))]
 
+    def access_of(self, fqdn: str, apps: list[dict] | None = None) -> list[str]:
+        """The policies that may open a hostname: its own application's, else
+        the wildcard's ("me", and any that were added to it by hand)."""
+        apps = self._apps() if apps is None else apps
+        app = next((a for a in apps if a.get("domain") == fqdn), None)
+        if app is None:
+            app = next((a for a in apps if a.get("domain") == f"*.{self.cfg.preview_zone}"), None)
+            if app is None:
+                return [DEFAULT_POLICY]
+        ordered = sorted(app.get("policies") or [], key=lambda p: p.get("precedence", 0))
+        return [p.get("name", "?").removeprefix(POLICY_PREFIX) for p in ordered] or ["?"]
+
     def policy_of(self, fqdn: str) -> str:
-        app = self._app_for(fqdn)
-        if not app:
-            return DEFAULT_POLICY
-        names = [p.get("name", "") for p in app.get("policies", [])]
-        return ", ".join(n.removeprefix(POLICY_PREFIX) for n in names) or "?"
+        return ", ".join(self.access_of(fqdn))
+
+    def all_published(self) -> list[dict]:
+        """Every hostname of every sbx tunnel, with who may open it. The
+        sandbox of a tunnel may be gone: `sbx gc` withdraws those."""
+        apps = self._apps()
+        out = []
+        for t in self.tunnels():
+            for rule in self.ingress(t["id"]):
+                fqdn, service = rule["hostname"], rule.get("service", "")
+                out.append({"fqdn": fqdn, "sandbox": t["name"], "service": service,
+                            "port": service.rsplit(":", 1)[-1], "plain": service.startswith("http://"),
+                            "policies": self.access_of(fqdn, apps)})
+        return sorted(out, key=lambda i: (i["sandbox"], i["fqdn"]))
 
     # --- Access -----------------------------------------------------------------
 
@@ -209,17 +230,17 @@ class Previews:
             return self.api("PUT", f"{self.acct}/access/policies/{found['id']}", body)["id"]
         return self.api("POST", f"{self.acct}/access/policies", body)["id"]
 
-    def _app_body(self, name: str, domain: str, policy_id: str) -> dict:
+    def _app_body(self, name: str, domain: str, policy_ids: list[str]) -> dict:
         return {"name": name, "type": "self_hosted", "domain": domain,
                 "session_duration": self.cfg.preview_session, "app_launcher_visible": False,
-                "policies": [{"id": policy_id, "precedence": 1}]}
+                "policies": [{"id": i, "precedence": n} for n, i in enumerate(policy_ids, 1)]}
 
     def ensure_wildcard(self, policies: dict[str, Policy]) -> None:
         """The wildcard application exists and carries "me", before anything else."""
         domain = f"*.{self.cfg.preview_zone}"
         pid = self._policy_id(policies[DEFAULT_POLICY])
         app = self._app_for(domain)
-        body = self._app_body(WILDCARD_NAME, domain, pid)
+        body = self._app_body(WILDCARD_NAME, domain, [pid])
         if app:
             # Keep the policies that were added to it by hand (more people, in
             # the dashboard), in their order; "me" only has to be among them.
@@ -230,14 +251,19 @@ class Previews:
         else:
             self.api("POST", f"{self.acct}/access/apps", body)
 
-    def _set_host_policy(self, fqdn: str, policy: Policy) -> None:
+    def _set_host_policy(self, fqdn: str, chosen: list[Policy], policies: dict[str, Policy]) -> None:
+        """Who may open one hostname. "me" alone: the wildcard covers it. Other
+        policies: an application of its own, which Cloudflare prefers over the
+        wildcard, with "me" first, so that you keep your own way in."""
         app = self._app_for(fqdn)
-        if policy.name == DEFAULT_POLICY:
+        others = [p for p in chosen if p.name != DEFAULT_POLICY]
+        if not others:
             # The wildcard covers it; an application of its own would only hide that.
             if app:
                 self.api("DELETE", f"{self.acct}/access/apps/{app['id']}")
             return
-        body = self._app_body(POLICY_PREFIX + fqdn, fqdn, self._policy_id(policy))
+        ids = [self._policy_id(policies[DEFAULT_POLICY])] + [self._policy_id(p) for p in others]
+        body = self._app_body(POLICY_PREFIX + fqdn, fqdn, ids)
         if app:
             self.api("PUT", f"{self.acct}/access/apps/{app['id']}", body)
         else:
@@ -268,12 +294,34 @@ class Previews:
 
     # --- publish and withdraw ---------------------------------------------------
 
-    def publish(self, hostname: str, fqdn: str, service: str, policy: Policy,
+    def set_access(self, fqdn: str, chosen, policies: dict[str, Policy]) -> None:
+        """Who may open a hostname, and nothing else: no route, no name, no
+        tunnel, so the sidecar's cloudflared keeps running."""
+        self.ensure_wildcard(policies)
+        self._set_host_policy(fqdn, [chosen] if isinstance(chosen, Policy) else list(chosen), policies)
+
+    def sync_policies(self, policies: dict[str, Policy]) -> tuple[list[str], list[str]]:
+        """Each `sbx: <name>` policy at Cloudflare, brought up to date with
+        previews.toml. Makes no new one: publish does that when it needs it.
+        Returns (the names brought up to date, the ones previews.toml lacks)."""
+        found = {p["name"].removeprefix(POLICY_PREFIX): p
+                 for p in self.api("GET", f"{self.acct}/access/policies") or []
+                 if p.get("name", "").startswith(POLICY_PREFIX)}
+        done = []
+        for name, policy in policies.items():
+            if name in found:
+                body = {"name": POLICY_PREFIX + name, "decision": "allow", "include": policy.include(),
+                        "session_duration": self.cfg.preview_session}
+                self.api("PUT", f"{self.acct}/access/policies/{found[name]['id']}", body)
+                done.append(name)
+        return done, sorted(set(found) - set(policies))
+
+    def publish(self, hostname: str, fqdn: str, service: str, chosen,
                 policies: dict[str, Policy], tls: bool = False) -> tuple[str, bool]:
         """Returns (the tunnel's connector token, whether the tunnel is new).
-        The order is the safety: Access, then the route, then the name."""
-        self.ensure_wildcard(policies)
-        self._set_host_policy(fqdn, policy)
+        The order is the safety: Access, then the route, then the name.
+        `chosen` is a Policy or a list of them."""
+        self.set_access(fqdn, chosen, policies)
         t = self.tunnel(hostname)
         new = t is None
         if new:

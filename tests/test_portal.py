@@ -202,6 +202,129 @@ class PortalTest(unittest.TestCase):
         status, got, _ = self.request("GET", "/api/sandboxes/me/remote-control")
         self.assertIn("API keys", " ".join(got["risks"]))
 
+    # --- the Upgrades and Exposure pages ---
+    def ssh_runner(self, outputs):
+        """A runner whose ssh calls answer from `outputs`: (a word in the command, its output)."""
+        def responder(argv, data):
+            self.commands.append(list(argv))
+            if argv[:2] == ["security", "find-generic-password"]:
+                return Result(44)
+            if argv and argv[0] == "ssh":
+                return next((text for word, text in outputs if word in argv[-1]), "")
+            return ""
+        return Runner(responder=responder)
+
+    def test_exposure_shows_the_login_and_where_each_token_is(self):
+        self.fake.resources.append({"type": "qemu", "vmid": 9201, "name": "sbx-lab-sc", "node": "pve",
+                                    "status": "running", "tags": "sbx-sidecar;sbx-of-sbx-lab"})
+        out = ("\n==sbx:login\n{\"loggedIn\": true, \"authMethod\": \"claude.ai\"}\n==sbx:rc\nactive\n"
+               "==sbx:ports\nLISTEN 0 4096 127.0.0.1:3000 0.0.0.0:* users:((\"node\",pid=1,fd=3))\n"
+               "==sbx:share\n0\n==sbx:files\nactive\n")
+        self.ctx.runner = self.ssh_runner([("claude auth status", out)])
+        status, body, _ = self.request("GET", "/api/exposure")
+        self.assertEqual(status, 200, body)
+        (row,) = body["sandboxes"]
+        self.assertEqual((row["login"], row["rc"], row["level"]), (True, "active", "high"))
+        self.assertEqual((row["claude_token"], row["git"]), ("sidecar", "sidecar"))
+        self.assertEqual(([p["port"] for p in row["ports"]], row["snapshots"]), ([3000], 1))
+        # No previews are set up, so the page does not claim that there are none.
+        self.assertIsNone(row["previews"])
+        self.assertFalse(body["mac"]["previews"]["set_up"])
+
+    def test_upgrades_marks_the_tools_the_pins_and_the_sbx_files_that_are_behind(self):
+        from sbxlib import runtime
+        from tests.test_upgrades import fake_fetch
+        out = ("\n==sbx:template\nSBX_TEMPLATE_NAME=rails\nSBX_TEMPLATE_HASH=old\n==sbx:claude\n2.1.40 (Claude Code)\n"
+               "==sbx:herdr\nherdr 0.9.1\n==sbx:go\ngo version go1.27.4 linux/amd64\n")
+        self.ctx.runner = self.ssh_runner([("claude --version", out)])
+        with mock.patch("sbxlib.upgrades.fetch", side_effect=fake_fetch), \
+             mock.patch("sbxlib.portal.api.runtime.apply", return_value=runtime.Report(changed=["notes"])):
+            status, body, _ = self.request("GET", "/api/upgrades")
+        self.assertEqual(status, 200, body)
+        (box,) = body["sandboxes"]
+        tools = {t["tool"]: t["status"] for t in box["tools"]}
+        self.assertEqual((tools["claude"], tools["herdr"], tools["go"], tools["odin"]),
+                         ("current", "older", "current", "absent"))
+        self.assertEqual((box["build"], box["runtime"]), ("older build", ["notes"]))
+        # The shared go template pins 1.27.1; the newest is 1.27.4.
+        (go,) = [p for p in body["pins"] if p["template"] == "go"]
+        self.assertEqual((go["status"], go["advice"]), ("older", '[go]\nversion = "1.27.4"'))
+        self.assertTrue((self.home / "portal" / "upgrades.json").exists())
+
+    # --- the Previews page ---
+    def set_up_previews(self):
+        """Previews set up, against an in-memory Cloudflare with one published
+        hostname of sbx-lab that `friend` may open."""
+        from sbxlib import previews
+        from tests.test_previews import FakeCloudflare
+        with open(self.home / "config.toml", "a") as fh:
+            fh.write('preview_zone = "sbx-previews.example"\ncloudflare_account_id = "acc1"\n'
+                     'cloudflare_token_command = ["true"]\n')
+        (self.home / "previews.toml").write_text('[policy.me]\nemails = ["me@example.com"]\n'
+                                                 '[policy.friend]\nemails = ["f@example.com"]\n')
+        self.cf = FakeCloudflare()
+        pols = previews.load_policies()
+        pv = previews.Previews(self.ctx.cfg(), self.cf)
+        pv.publish("sbx-lab", "lab-3000.sbx-previews.example", "http://10.79.0.2:3000", [pols["friend"]], pols)
+        patch = mock.patch("sbxlib.portal.api.cli._previews",
+                           side_effect=lambda cfg, runner, cf=None: previews.Previews(cfg, self.cf))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_previews_before_the_setup_show_the_setup_only(self):
+        status, body, _ = self.request("GET", "/api/previews")
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["set_up"], body["items"]), (False, []))
+
+    def test_previews_list_each_hostname_and_who_may_open_it(self):
+        self.set_up_previews()
+        status, body, _ = self.request("GET", "/api/previews")
+        self.assertEqual(status, 200, body)
+        (item,) = body["items"]
+        self.assertEqual((item["name"], item["label"], item["port"], item["policies"], item["sandbox_live"], item["plain"]),
+                         ("lab", "lab-3000", "3000", ["me", "friend"], True, True))
+        used = {p["name"]: p["used_by"] for p in body["policies"]}
+        self.assertEqual(used, {"me": ["lab-3000.sbx-previews.example"], "friend": ["lab-3000.sbx-previews.example"]})
+
+    def test_a_change_of_access_and_a_withdraw_run_sbx_publish(self):
+        self.set_up_previews()
+        status, body, _ = self.request("POST", "/api/previews/access", {
+            "sandbox": "lab", "port": 3000, "label": "lab-3000", "policies": ["friend"], "plain": True})
+        self.assertEqual(status, 200, body)
+        self.assertIn("ARGS publish lab 3000 --host=lab-3000 --policy=friend --plain", self.wait_job(body["job"]["id"])["lines"])
+        status, body, _ = self.request("POST", "/api/previews/withdraw", {"sandbox": "lab", "label": "lab-3000"})
+        self.assertEqual(status, 200, body)
+        self.assertIn("ARGS publish lab --host=lab-3000 --off", self.wait_job(body["job"]["id"])["lines"])
+        # A label is a hostname label, and nothing more.
+        for bad in ({"sandbox": "lab", "label": "x --off"}, {"sandbox": "lab", "label": "-x"}):
+            status, _, _ = self.request("POST", "/api/previews/withdraw", bad)
+            self.assertEqual(status, 400, bad)
+
+    def test_the_people_are_saved_with_the_checks_of_the_file_and_then_synced(self):
+        self.set_up_previews()
+        me = {"name": "me", "emails": ["me@example.com"]}
+        # A policy that a live preview uses cannot go.
+        status, body, _ = self.request("PUT", "/api/previews/policies", {"policies": [me]})
+        self.assertEqual(status, 409, body)
+        # Nothing but emails and email domains, and [policy.me] stays.
+        for rows in ([me, {"name": "all", "emails": ["*"]}], [{"name": "friend", "emails": ["f@example.com"]}],
+                     [me, {"name": "Bad", "emails": ["a@example.com"]}]):
+            status, body, _ = self.request("PUT", "/api/previews/policies", {"policies": rows})
+            self.assertEqual(status, 400, (rows, body))
+        status, body, _ = self.request("PUT", "/api/previews/policies", {"policies": [
+            me, {"name": "friend", "emails": ["g@example.com"]}, {"name": "team", "email_domains": ["example.org"]}]})
+        self.assertEqual(status, 200, body)
+        self.assertIn("ARGS previews --sync", self.wait_job(body["job"]["id"])["lines"])
+        text = (self.home / "previews.toml").read_text()
+        self.assertIn('[policy.team]\nemail_domains = ["example.org"]', text)
+        self.assertIn('emails = ["g@example.com"]', text)
+        self.assertFalse((self.home / "previews.toml.new").exists())
+
+    def test_update_runs_sbx_update_for_one_sandbox(self):
+        status, body, _ = self.request("POST", "/api/sandboxes/lab/update")
+        self.assertEqual(status, 200, body)
+        self.assertIn("ARGS update lab", self.wait_job(body["job"]["id"])["lines"])
+
     def test_the_expiry_keeps_the_other_tags(self):
         status, body, _ = self.request("POST", "/api/sandboxes/lab/expiry", {"days": 5})
         self.assertEqual(status, 200)

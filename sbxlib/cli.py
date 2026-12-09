@@ -1196,20 +1196,52 @@ def cmd_publish(args, cfg: Config, runner: Runner, api=None, cf=None) -> int:
         raise InputError(f"the sidecar of {box.hostname} has no cloudflared: its template is older than previews. "
                          f"Run `sbx template rebuild {cfg.sidecar_template}`, then make the sandbox again")
     policies = previews_mod.load_policies()
-    name = args.policy or previews_mod.DEFAULT_POLICY
-    if name not in policies:
-        raise InputError(f"no policy {name!r} in {previews_mod.policies_path()}; it has: " + ", ".join(sorted(policies)))
+    wanted = list(dict.fromkeys(args.policy or [previews_mod.DEFAULT_POLICY]))
+    for name in wanted:
+        if name not in policies:
+            raise InputError(f"no policy {name!r} in {previews_mod.policies_path()}; it has: "
+                             + ", ".join(sorted(policies)))
+    chosen = [policies[n] for n in wanted]
+    who = ", ".join(dict.fromkeys([previews_mod.DEFAULT_POLICY, *wanted]))
     fqdn = pv.fqdn(previews_mod.label_for(box.hostname, args.port, args.host))
     # With a certificate, the port mirror serves https and redirects http, so
     # the tunnel speaks https. --plain: a server of its own on 0.0.0.0, no TLS.
     tls = not args.plain and (state_dir() / "certs" / box.hostname).is_dir()
     service = f"{'https' if tls else 'http'}://{cfg.sidecar_vm_addr}:{args.port}"
-    token, new = pv.publish(box.hostname, fqdn, service, policies[name], policies, tls=tls)
+    # The same hostname to the same port: only who may open it changes. The
+    # route, the name and the sidecar's cloudflared stay as they are.
+    if any(r["hostname"] == fqdn and r.get("service") == service for r in pv.published(box.hostname)):
+        pv.set_access(fqdn, chosen, policies)
+        info(f"https://{fqdn}: who may open it is now {who}; the route and the tunnel did not change")
+        return 0
+    token, new = pv.publish(box.hostname, fqdn, service, chosen, policies, tls=tls)
     # The connector token goes to the sidecar on stdin: it is in no argv, and
     # it never enters the sandbox.
     sc.run("sudo sbx-sidecar-apply --tunnel-token", input=(token + "\n").encode())
-    info(f"https://{fqdn} -> port {args.port} of {box.hostname}, for policy {name!r}"
+    info(f"https://{fqdn} -> port {args.port} of {box.hostname}, for {who}"
          + (" (a new tunnel; the first visit can take a minute)" if new else ""))
+    return 0
+
+
+def cmd_previews(args, cfg: Config, runner: Runner, api=None, cf=None) -> int:
+    """Every preview of every sandbox, and who may open each; or, with
+    --sync, the policies at Cloudflare brought up to date with previews.toml."""
+    pv = _previews(cfg, runner, cf)
+    if args.sync:
+        done, extra = pv.sync_policies(previews_mod.load_policies())
+        info("brought up to date at Cloudflare: " + (", ".join(done) or "none was there yet"))
+        for name in extra:
+            warn(f"Cloudflare has the policy `sbx: {name}`, which previews.toml does not name; "
+                 "a preview that uses it keeps it")
+        return 0
+    items = pv.all_published()
+    if not items:
+        print(f"nothing is published at {cfg.preview_zone}; sbx publish <name> <port>")
+        return 0
+    live = {b.hostname for b in _pve(cfg, runner, api).sandboxes()}
+    for it in items:
+        gone = "" if it["sandbox"] in live else "   (the sandbox is gone; sbx gc withdraws it)"
+        print(f"  https://{it['fqdn']}  -> {it['sandbox']}:{it['port']}  (who: {', '.join(it['policies'])}){gone}")
     return 0
 
 
@@ -2758,12 +2790,18 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("publish", help="a sandbox's port at a public hostname, behind Cloudflare Access")
     s.add_argument("name")
     s.add_argument("port", nargs="?", type=int, help="the port in the sandbox (none: list what is published)")
-    s.add_argument("--policy", metavar="NAME", help="a policy of previews.toml (default: me)")
+    s.add_argument("--policy", metavar="NAME", action="append",
+                   help="a policy of previews.toml, repeatable (default: me). me always stays: you keep your access")
     s.add_argument("--host", metavar="LABEL", help="the hostname label (default: <name>-<port>)")
     s.add_argument("--plain", action="store_true",
                    help="the server speaks plain http on 0.0.0.0 (default: https when the sandbox has a certificate)")
     s.add_argument("--off", action="store_true", help="withdraw it")
     s.set_defaults(fn=cmd_publish)
+
+    s = sub.add_parser("previews", help="every published preview, and who may open each")
+    s.add_argument("--sync", action="store_true",
+                   help="bring the policies at Cloudflare up to date with previews.toml")
+    s.set_defaults(fn=cmd_previews)
 
     s = sub.add_parser("new", help="make a sandbox")
     s.add_argument("name")

@@ -285,12 +285,23 @@ flowchart LR
 ```
 
 ```
-sbx publish lab 3000                   https://lab-3000.<preview_zone>, for you
-sbx publish lab 3000 --policy team     for the people of [policy.team]
-sbx publish lab 3000 --host demo       https://demo.<preview_zone>
-sbx publish lab                        what lab publishes
-sbx publish lab 3000 --off             withdraw it
+sbx publish lab 3000                                https://lab-3000.<preview_zone>, for you
+sbx publish lab 3000 --policy team                  for you and the people of [policy.team]
+sbx publish lab 3000 --policy team --policy friend  for you, team and friend
+sbx publish lab 3000 --host demo                    https://demo.<preview_zone>
+sbx publish lab                                     what lab publishes
+sbx previews                                        what every sandbox publishes, and who may open each
+sbx publish lab 3000 --off                          withdraw it
 ```
+
+Each published address has its own list of people. `me` always stays on it,
+so you keep your access. To change who may open an address, run
+`sbx publish` again with the same port (and the same `--host`) and the new
+policies: only the Cloudflare sign-in changes, and the tunnel keeps running.
+The portal's Previews page does the same with a click, and it shows every
+address of every sandbox. Each visitor signs in with an email address and a
+one-time PIN, and reaches only the addresses whose policies name them. The
+portal itself stays on your Mac: nobody gets to it through a preview.
 
 The tunnel reaches the port as your Mac does, through the port mirror: a
 server on `127.0.0.1` needs nothing. When the sandbox has a certificate, the
@@ -326,7 +337,8 @@ Set it up once:
    emails. `--dry-run` shows what it would do. With `--access-only`, it
    updates who may sign in and stores no token.
 
-More policies go into `~/.config/sbx/previews.toml` by hand:
+More policies go into `~/.config/sbx/previews.toml`, by hand or on the
+portal's Previews page (under "People"):
 
 ```
 [policy.me]
@@ -339,8 +351,13 @@ email_domains = ["example.org"]
 
 The first `sbx publish` makes one Access application for every hostname of
 the domain, with the policy `me`, before it makes any name. A hostname with
-another policy gets an application of its own. A policy names emails and
-email domains only: sbx has no way to publish past a sign-in.
+other policies gets an application of its own, with `me` first. A policy
+names emails and email domains only: sbx has no way to publish past a
+sign-in.
+
+After you change the emails of a policy by hand, run `sbx previews --sync`.
+It brings each policy at Cloudflare up to date, so the change applies to
+each address that uses it. The portal runs it after each save.
 
 Policies that you add to the wildcard application in the dashboard stay: sbx
 only makes sure `sbx: me` is among them.
@@ -698,6 +715,9 @@ The portal has these pages:
 | Templates | See each template and its versions. Edit a local definition, export or import a template, and see the components. |
 | Projects | See each project's recipe, inputs, bindings and sandboxes. Store or remove its git token, and install it into a sandbox that runs already. |
 | Tokens | Store, send or remove the Claude token. See the git token of each project. |
+| Upgrades | See what is behind: each template's pins against the newest releases (Odin, its wgpu-native, premake, Go), the tools in each running sandbox, the sbx files that `sbx update` would write, and herdr on this Mac. Rebuild a template in Terminal, or update a sandbox's sbx files. |
+| Previews | See every published address, and who may open each. Change who may open one, or withdraw it. Add, change and remove the policies (the people). Before previews are set up, it shows the steps, and it runs `sbx cloudflare-setup` in Terminal, which asks for the token there. |
+| Exposure | See what reaches out of each sandbox: a claude.ai login, the public previews, the ports on your tailnet, the files in `~/share`. See where its Claude token and git tokens are, and how many snapshots hold a copy of the disk. |
 | Checks | Run the checks of `sbx doctor`, and the isolation test. |
 | Activity | See each change that the portal made, with the full output. |
 | Settings | Change the Mac settings in `config.toml`. See the host settings. |

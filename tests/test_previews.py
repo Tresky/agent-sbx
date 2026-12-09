@@ -124,7 +124,8 @@ class PublishTest(unittest.TestCase):
 
     def test_a_named_policy_gets_an_application_and_back_to_me_removes_it(self):
         self.publish(policy="team")
-        self.assertEqual(self.pv.policy_of("lab-3000.sbx-previews.example"), "team")
+        # "me" stays first on the hostname's own application: you keep your way in.
+        self.assertEqual(self.pv.policy_of("lab-3000.sbx-previews.example"), "me, team")
         pol = next(p for p in self.cf.policies.values() if p["name"] == "sbx: team")
         self.assertEqual(pol["decision"], "allow")
         self.assertEqual(pol["include"], [{"email": {"email": "a@example.com"}},
@@ -191,6 +192,43 @@ class PublishTest(unittest.TestCase):
         self.assertNotIn("byp", self.cf.apps)
         self.assertIn("other", self.cf.apps)
         self.assertIn("*.sbx-previews.example", [a["domain"] for a in self.cf.apps.values()])
+
+    def test_several_policies_keep_me_first(self):
+        friend = previews.Policy("friend", emails=["f@example.com"])
+        both = {**POLICIES, "friend": friend}
+        self.pv.publish("sbx-lab", "lab-3000.sbx-previews.example", "http://10.79.0.2:3000",
+                        [both["team"], friend], both)
+        app = next(a for a in self.cf.apps.values() if a["domain"] == "lab-3000.sbx-previews.example")
+        self.assertEqual([p["name"] for p in app["policies"]], ["sbx: me", "sbx: team", "sbx: friend"])
+        self.assertEqual(self.pv.access_of("lab-3000.sbx-previews.example"), ["me", "team", "friend"])
+
+    def test_a_change_of_access_touches_access_only(self):
+        self.publish()
+        self.cf.calls.clear()
+        self.pv.set_access("lab-3000.sbx-previews.example", [POLICIES["team"]], POLICIES)
+        writes = {p for m, p, _ in self.cf.calls if m != "GET"}
+        self.assertTrue(writes)
+        self.assertTrue(all("/access/" in p for p in writes), writes)
+        self.assertEqual(self.pv.policy_of("lab-3000.sbx-previews.example"), "me, team")
+
+    def test_sync_brings_the_emails_up_to_date_and_makes_nothing_new(self):
+        self.publish(policy="team")
+        changed = {**POLICIES, "team": previews.Policy("team", emails=["b@example.com"]),
+                   "unused": previews.Policy("unused", emails=["u@example.com"])}
+        self.cf.policies["old"] = {"id": "old", "name": "sbx: gone"}
+        done, extra = self.pv.sync_policies(changed)
+        self.assertEqual((sorted(done), extra), (["me", "team"], ["gone"]))
+        team = next(p for p in self.cf.policies.values() if p["name"] == "sbx: team")
+        self.assertEqual(team["include"], [{"email": {"email": "b@example.com"}}])
+        self.assertFalse([p for p in self.cf.policies.values() if p["name"] == "sbx: unused"])
+
+    def test_all_published_lists_each_hostname_of_each_sandbox_with_its_access(self):
+        self.publish(policy="team")
+        self.publish(fqdn="other-1.sbx-previews.example", host="sbx-other")
+        got = self.pv.all_published()
+        self.assertEqual([(i["sandbox"], i["fqdn"], i["port"], i["policies"]) for i in got],
+                         [("sbx-lab", "lab-3000.sbx-previews.example", "3000", ["me", "team"]),
+                          ("sbx-other", "other-1.sbx-previews.example", "3000", ["me"])])
 
     def test_remove_all_leaves_nothing_of_the_sandbox(self):
         self.publish(policy="team")
@@ -269,6 +307,23 @@ class PublishCommandTest(unittest.TestCase):
         self.assertFalse([a for a, _ in calls if "token-of-" in " ".join(a)])
         # The sidecar's own port, not the sandbox's: the ssh goes to 2222.
         self.assertTrue(all("2222" in " ".join(a) for a, _ in ssh))
+
+    def test_the_same_port_again_changes_who_may_open_it_and_not_the_tunnel(self):
+        home = Path(os.environ["SBX_CONFIG_DIR"])
+        (home / "previews.toml").write_text('[policy.me]\nemails = ["me@example.com"]\n'
+                                            '[policy.friend]\nemails = ["f@example.com"]\n')
+        self.run_publish("lab", "3000")
+        code, calls = self.run_publish("lab", "3000", "--policy", "friend")
+        self.assertEqual(code, 0)
+        self.assertFalse([a for a, _ in calls if "sbx-sidecar-apply" in " ".join(a)])
+        app = next(a for a in self.cf.apps.values() if a["domain"].startswith("lab-3000"))
+        self.assertEqual([p["name"] for p in app["policies"]], ["sbx: me", "sbx: friend"])
+
+    def test_an_unknown_policy_is_refused_before_cloudflare_changes(self):
+        from sbxlib.inputs import InputError
+        with self.assertRaises(InputError):
+            self.run_publish("lab", "3000", "--policy", "me", "--policy", "nobody")
+        self.assertFalse([c for c in self.cf.calls if c[0] != "GET"])
 
     def test_a_sidecar_without_cloudflared_is_refused_before_cloudflare(self):
         from sbxlib import cli

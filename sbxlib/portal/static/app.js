@@ -57,6 +57,9 @@ const ICONS = {
   upload: '<path d="M12 20V9M7 14l5-5 5 5M5 4h14"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+  up: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8M8 12l4-4 4 4"/>',
+  shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/>',
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
 };
 
 function icon(name) {
@@ -418,6 +421,9 @@ const ROUTES = [
   [/^\/projects$/, pageProjects],
   [/^\/projects\/([^/]+)$/, pageProject],
   [/^\/tokens$/, pageTokens],
+  [/^\/upgrades$/, pageUpgrades],
+  [/^\/exposure$/, pageExposure],
+  [/^\/previews$/, pagePreviews],
   [/^\/checks$/, pageChecks],
   [/^\/activity$/, pageActivity],
   [/^\/activity\/([0-9a-f-]+)$/, pageJob],
@@ -472,6 +478,9 @@ const NAV = [
   ["templates", "#/templates", "Templates", "layers"],
   ["projects", "#/projects", "Projects", "folder"],
   ["tokens", "#/tokens", "Tokens", "key"],
+  ["upgrades", "#/upgrades", "Upgrades", "up"],
+  ["exposure", "#/exposure", "Exposure", "shield"],
+  ["previews", "#/previews", "Previews", "globe"],
   "-",
   ["checks", "#/checks", "Checks", "check"],
   ["activity", "#/activity", "Activity", "activity"],
@@ -1705,6 +1714,344 @@ function pushDialog(boxes) {
 }
 
 // --- pages: checks --------------------------------------------------------------------------
+
+// --- pages: upgrades ------------------------------------------------------------------------
+
+function upPill(status, title) {
+  const [text, kind] = {
+    current: ["current", "ok"], older: ["upgrade", "warn"], newer: ["newer", "info"], mismatch: ["mismatch", "fail"],
+    unknown: ["unknown", ""], absent: ["not installed", ""], installed: ["installed", ""],
+    "older build": ["older build", "warn"], "no definition": ["no definition", "warn"],
+  }[status] || [status || "–", ""];
+  const p = pill(text, kind);
+  if (title) p.title = title;
+  return p;
+}
+
+// How to bring each tool in a sandbox up to date.
+const TOOL_HOW = {
+  claude: "Claude Code updates itself in each sandbox.",
+  herdr: "A template rebuild installs the newest herdr; in a sandbox: curl -fsSL https://herdr.dev/install.sh | sh",
+  rex: "Rex comes from its apt repository: sudo apt-get update && sudo apt-get install --only-upgrade rex",
+  "sheprd-acp": "In the sandbox: sh /usr/local/lib/sbx/install-sheprd-acp.sh",
+  odin: "The template pins Odin: change the pin, rebuild the template, and make the sandbox again.",
+  go: "The template pins Go: change the pin, rebuild the template, and make the sandbox again.",
+};
+
+async function pageUpgrades(main) {
+  const sub = "What is older than it has to be: the pins of each template, the tools in each sandbox, and this Mac. "
+    + "The newest releases come from public release pages, and the portal keeps each answer for six hours.";
+  const load = async (refresh) => {
+    page(main, { title: "Upgrades", sub }, h("div", { class: "loading" }, h("span", { class: "spin" }),
+      " Asking each running sandbox and the release pages…"));
+    const r = await GET("/api/upgrades" + (refresh ? "?refresh=1" : ""));
+    const pinsOld = r.pins.filter((p) => p.status === "older" || p.status === "mismatch");
+    const tplOld = r.templates.filter((t) => t.state === "OUT OF DATE");
+    const boxOld = r.sandboxes.filter((s) => s.build === "older build" || (s.runtime || []).length
+      || (s.tools || []).some((t) => t.status === "older"));
+    const total = pinsOld.length + tplOld.length + boxOld.length;
+    const errors = Object.entries(r.errors || {});
+    page(main, { title: "Upgrades", sub,
+      actions: [btn("Check again", () => load(true), { icon: "refresh", class: "primary", title: "Ask the release pages again, not the cache" })] },
+    errors.map(([k, v]) => banner("fail", h("b", {}, `${k}: `), v)),
+    banner(total ? "warn" : "ok", h("b", {}, total ? `${total} item(s) to upgrade. ` : "Everything is current. "),
+      `${tplOld.length} template(s) out of date, ${pinsOld.length} pin(s) behind, ${boxOld.length} sandbox(es) behind.`,
+      r.checked_at ? h("span", { class: "muted small" }, ` Release pages read ${ago(r.checked_at)}.`) : null),
+
+    card("Templates", table(["Template", "State", "Sandboxes", ""], r.templates.map((t) => h("tr", {},
+      h("td", {}, h("a", { href: `#/templates/${enc(t.name)}` }, t.name), t.default ? h("span", { class: "muted small" }, " (default)") : null),
+      h("td", {}, stateTpl(t.state)),
+      h("td", {}, t.sandboxes.length ? t.sandboxes.join(", ") : h("span", { class: "dim" }, "none")),
+      h("td", { class: "right" }, t.state === "OUT OF DATE"
+        ? btn("Rebuild in Terminal", () => inTerminal(["template", "rebuild", t.name], "It asks for the host's root password."), { icon: "terminal", class: "small" })
+        : null)))), { flush: true, class: "mt" }),
+
+    card("Pinned versions", h("div", { class: "stack" },
+      h("div", { class: "small muted", style: "padding:12px 14px 0" },
+        "A pin comes from the template's definition, or from the component's default. Odin's wgpu_version must be the wgpu-native release that its Odin binds to, not the newest one."),
+      table(["Template", "Setting", "Pinned", "Newest", "State", "To upgrade"], r.pins.map((p) => h("tr", {},
+        h("td", {}, p.template),
+        h("td", { class: "mono small" }, `[${p.component}] ${p.setting}`),
+        h("td", {}, h("span", { class: "mono" }, p.value), h("div", { class: "muted small" }, p.origin)),
+        h("td", {}, p.latest ? h("span", { class: "mono" }, p.latest) : h("span", { class: "dim", title: p.error || "" }, "unknown"),
+          p.needs ? h("div", { class: "muted small" }, `what ${p.needs} needs`) : null),
+        h("td", {}, upPill(p.status, p.error)),
+        h("td", {}, p.advice ? h("div", { class: "stack" },
+          h("pre", { class: "code plain", style: "margin:0" }, p.advice),
+          h("div", { class: "muted small" }, `in ${p.file}, then rebuild the template`)) : null))),
+      { empty: "No template uses a component with a known source of releases." })), { flush: true, class: "mt" }),
+
+    card("Sandboxes", table(["Sandbox", "Build", "sbx files", "claude", "herdr", "rex", "sheprd-acp", "odin", "go"],
+      r.sandboxes.map((s) => {
+        if (s.status !== "running" || s.error) {
+          return h("tr", {}, h("td", {}, h("a", { href: `#/sandboxes/${enc(s.name)}` }, s.name)),
+            h("td", { colspan: 8 }, s.error ? h("span", { class: "small", title: s.error }, pill("not reached", "warn"), " ", s.error)
+              : h("span", { class: "dim" }, `${s.status}: start it to check it`)));
+        }
+        const tool = (name) => {
+          const t = (s.tools || []).find((x) => x.tool === name) || {};
+          if (t.status === "absent") return h("span", { class: "dim" }, "–");
+          const tip = [t.latest ? `newest: ${t.latest}` : null, t.error, TOOL_HOW[name]].filter(Boolean).join("\n");
+          return h("div", {}, h("span", { class: "mono small" }, t.version || "?"),
+            t.status === "older" || t.status === "newer" ? [" ", upPill(t.status, tip)] : null);
+        };
+        return h("tr", {},
+          h("td", {}, h("a", { href: `#/sandboxes/${enc(s.name)}` }, s.name), h("div", { class: "muted small" }, s.built_from || s.template)),
+          h("td", {}, upPill(s.build, s.build === "older build" ? "Its template changed after this sandbox was made. A new sandbox gets the change." : "")),
+          h("td", {}, (s.runtime || []).length
+            ? h("div", { class: "row" }, upPill("older", "Out of date: " + s.runtime.join(", ")), btn("Update", async () => {
+              if (!(await confirmDialog({ title: `Update the sbx files in ${s.name}?`, action: "Update",
+                text: `sbx update ${s.name} writes these again: ${s.runtime.join(", ")}. It keeps the lines that you added to the shell files. No VM restarts; a change to the sidecar restarts its proxy.` }))) return;
+              startJob(POST(`/api/sandboxes/${enc(s.name)}/update`), { onDone: () => load(false) });
+            }, { class: "small" }))
+            : upPill("current")),
+          ["claude", "herdr", "rex", "sheprd-acp", "odin", "go"].map((n) => h("td", {}, tool(n))));
+      }), { empty: "No sandbox." }), { flush: true, class: "mt" }),
+
+    h("div", { class: "grid cols-2 mt" },
+      card("This Mac", kv([
+        ["herdr", r.mac.herdr ? h("span", {}, h("span", { class: "mono" }, r.mac.herdr.version || "?"), " ",
+          upPill(r.mac.herdr.status, r.mac.herdr.latest ? `newest: ${r.mac.herdr.latest}` : r.mac.herdr.error)) : h("span", { class: "dim" }, "not installed")],
+        ["sbx", r.mac.sbx ? h("span", {}, r.mac.sbx.behind ? pill(`${r.mac.sbx.behind} commit(s) behind`, "warn") : pill("current", "ok"),
+          r.mac.sbx.ahead ? h("span", { class: "muted small" }, ` ${r.mac.sbx.ahead} ahead`) : null,
+          h("div", { class: "muted small" }, r.mac.sbx.fetched ? `as of the last git fetch, ${ago(r.mac.sbx.fetched)}` : "as of the last git fetch")) : h("span", { class: "dim" }, "no upstream branch")],
+      ])),
+      card("How to upgrade each tool", h("div", { class: "stack small" },
+        Object.entries(TOOL_HOW).map(([k, v]) => h("div", {}, h("b", { class: "mono" }, k), " ", v))))));
+  };
+  await load(false);
+}
+
+// --- pages: previews ------------------------------------------------------------------------
+
+function policyText(p) { return [...p.emails, ...p.email_domains.map((d) => `anyone @${d}`)].join(", "); }
+
+function whoPills(names, policies) {
+  return h("div", { class: "row", style: "gap:4px;flex-wrap:wrap" }, names.map((n) => {
+    const p = policies.find((x) => x.name === n);
+    const el = pill(n, n === "me" ? "" : "info");
+    el.title = p ? policyText(p) : "a policy that was added in the Cloudflare dashboard";
+    return el;
+  }));
+}
+
+function accessDialog(item, policies, after) {
+  const rows = policies.map((p) => {
+    const cb = h("input", { type: "checkbox" });
+    cb.checked = p.name === "me" || item.policies.includes(p.name);
+    cb.disabled = p.name === "me";
+    cb.dataset.name = p.name;
+    return h("label", { class: "check", style: "align-items:flex-start" }, cb,
+      h("span", {}, h("b", {}, p.name), h("div", { class: "muted small" }, policyText(p))));
+  });
+  modal({
+    title: `Who may open ${item.label}?`,
+    body: h("div", { class: "stack" },
+      h("div", { class: "small muted" }, "Cloudflare Access asks each visitor for an email address and a one-time PIN. "
+        + "Only the people of the checked policies get in. me always stays, so you keep your access. "
+        + "Only Access changes: the route and the tunnel keep running."),
+      rows,
+      h("div", { class: "small muted" }, "To add people, add a policy under \"People\" on this page first.")),
+    foot: (close) => [btn("Cancel", close), btn("Save", () => {
+      const chosen = rows.map((r) => r.querySelector("input")).filter((c) => c.checked && c.dataset.name !== "me").map((c) => c.dataset.name);
+      close();
+      startJob(POST("/api/previews/access", { sandbox: item.name, port: Number(item.port), label: item.label,
+        policies: chosen.length ? chosen : ["me"], plain: item.plain }), { onDone: after });
+    }, { class: "primary" })],
+  });
+}
+
+function policyDialog(all, current, after) {
+  const name = h("input", { value: current ? current.name : "", placeholder: "friend", autocomplete: "off" });
+  if (current) name.disabled = true;
+  const emails = h("textarea", { rows: 4, placeholder: "someone@example.com" });
+  emails.value = current ? current.emails.join("\n") : "";
+  const domains = h("textarea", { rows: 2, placeholder: "example.org" });
+  domains.value = current ? current.email_domains.join("\n") : "";
+  const lines = (el) => el.value.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
+  modal({
+    title: current ? `Change the policy ${current.name}` : "Add a policy",
+    body: h("div", { class: "stack" },
+      h("label", { class: "field" }, h("span", {}, "Name"), name,
+        h("span", { class: "hint" }, "Lowercase letters, digits and dashes. It shows on the preview as who may open it.")),
+      h("label", { class: "field" }, h("span", {}, "Email addresses, one on each line"), emails),
+      h("label", { class: "field" }, h("span", {}, "Email domains, one on each line (anyone at that domain)"), domains),
+      h("div", { class: "small muted" }, "A policy names emails and email domains only: no one gets past the sign-in without one. "
+        + "A change applies to each preview that uses this policy.")),
+    foot: (close) => [btn("Cancel", close), btn("Save", async () => {
+      const row = { name: name.value.trim(), emails: lines(emails), email_domains: lines(domains) };
+      const rest = all.filter((p) => p.name !== row.name).map((p) => ({ name: p.name, emails: p.emails, email_domains: p.email_domains }));
+      close();
+      try {
+        const r = await PUT("/api/previews/policies", { policies: [...rest, row] });
+        if (r.job) startJob(Promise.resolve(r), { onDone: after }); else { toast("Saved", "previews.toml", "ok"); after(); }
+      } catch (e) { failToast(e); }
+    }, { class: "primary" })],
+  });
+}
+
+async function removePolicy(all, p, after) {
+  if (!(await confirmDialog({ title: `Remove the policy ${p.name}?`, action: "Remove", danger: true,
+    text: "It leaves previews.toml. A policy that a published preview uses cannot go: change who may open that preview first." }))) return;
+  try {
+    const r = await PUT("/api/previews/policies", { policies: all.filter((x) => x.name !== p.name)
+      .map((x) => ({ name: x.name, emails: x.emails, email_domains: x.email_domains })) });
+    if (r.job) startJob(Promise.resolve(r), { onDone: after }); else after();
+  } catch (e) { failToast(e); }
+}
+
+function setupCard() {
+  const acct = h("input", { placeholder: "the account ID", autocomplete: "off" });
+  const zone = h("input", { placeholder: "previews.example.com", autocomplete: "off" });
+  const email = h("input", { placeholder: "you@example.com", autocomplete: "off" });
+  return card("Set up previews once", h("div", { class: "stack" },
+    h("ol", { class: "small", style: "margin:0;padding-left:18px;display:grid;gap:6px" },
+      h("li", {}, h("b", {}, "A domain of its own"), " on your Cloudflare account, active. Not your main domain: an agent serves what it wants there."),
+      h("li", {}, h("b", {}, "Cloudflare One (Zero Trust)"), " turned on: a team name, and the Free plan."),
+      h("li", {}, h("b", {}, "An API token. "), "The button shows the permissions that it needs.",
+        h("div", { class: "row mt" }, btn("Show the token permissions", () => inTerminal(["cloudflare-setup", "--token-guide"]), { icon: "terminal", class: "small" }))),
+      h("li", {}, h("b", {}, "The setup. "), "It runs in Terminal and asks for the token there, hidden. The portal never sees the token.")),
+    h("div", { class: "grid cols-3" },
+      h("label", { class: "field" }, h("span", {}, "Account ID"), acct),
+      h("label", { class: "field" }, h("span", {}, "Preview domain"), zone),
+      h("label", { class: "field" }, h("span", {}, "Your email (policy me)"), email)),
+    h("div", { class: "row" }, btn("Run the setup in Terminal", () => {
+      const v = [acct, zone, email].map((i) => i.value.trim());
+      if (v.some((x) => !x)) { toast("Fill in the three fields", "", "warn"); return; }
+      inTerminal(["cloudflare-setup", `--account-id=${v[0]}`, `--zone=${v[1]}`, `--email=${v[2]}`], "It asks for the Cloudflare token, hidden.");
+    }, { icon: "terminal", class: "primary" }))));
+}
+
+async function pagePreviews(main) {
+  const sub = "Ports of agent sandboxes at public addresses, each behind a Cloudflare Access sign-in. "
+    + "Visitors reach only the previews whose policy names them. The portal itself stays on this Mac.";
+  page(main, { title: "Previews", sub }, loading());
+  const r = await GET("/api/previews");
+  const reload = () => render();
+  const errors = Object.entries(r.errors || {}).map(([k, v]) => banner("fail", h("b", {}, `${k}: `), v));
+  if (!r.set_up) {
+    page(main, { title: "Previews", sub }, errors, banner("info", h("b", {}, "Previews are not set up. "),
+      "After the setup, this page lists what each sandbox publishes, and who may open each one."), h("div", { class: "mt" }, setupCard()));
+    return;
+  }
+  const live = r.items.filter((i) => i.sandbox_live);
+  const stale = r.items.filter((i) => !i.sandbox_live);
+  page(main, { title: "Previews", sub, actions: [btn("Check again", reload, { icon: "refresh", class: "primary" })] },
+  errors,
+  banner(stale.length ? "warn" : "info", h("b", {}, `${live.length} preview(s) at *.${r.zone}. `),
+    stale.length ? `${stale.length} preview(s) of a sandbox that is gone: sbx gc withdraws them.` : "Hover over a policy to see who it names."),
+
+  card("Published", table(["Address", "Sandbox", "#Port", "Who may open it", ""], r.items.map((i) => h("tr", {},
+    h("td", {}, h("a", { href: i.url, target: "_blank", rel: "noopener" }, i.fqdn), i.plain ? h("div", { class: "muted small" }, "plain http to the sandbox") : null),
+    h("td", {}, i.sandbox_live ? h("a", { href: `#/sandboxes/${enc(i.name)}/ports` }, i.name) : h("span", {}, i.name, " ", pill("gone", "warn"))),
+    h("td", { class: "num" }, i.port),
+    h("td", {}, whoPills(i.policies, r.policies)),
+    h("td", { class: "right" }, i.sandbox_live ? h("div", { class: "row", style: "justify-content:flex-end" },
+      btn("Who may open", () => accessDialog(i, r.policies, reload), { class: "small" }),
+      btn("Withdraw", async () => {
+        if (!(await confirmDialog({ title: `Withdraw ${i.fqdn}?`, action: "Withdraw", danger: true,
+          text: `The address stops working at once, and its Access application goes with it. The app in ${i.name} keeps running.` }))) return;
+        startJob(POST("/api/previews/withdraw", { sandbox: i.name, label: i.label }), { onDone: reload });
+      }, { class: "small danger" })) : h("span", { class: "muted small" }, "sbx gc")))),
+  { empty: "Nothing is published. Publish a port with: sbx publish <name> <port> --policy <policy> --host <label>" }),
+  { flush: true, class: "mt" }),
+
+  card("People", table(["Policy", "Emails", "Email domains", "Used by", ""], r.policies.map((p) => h("tr", {},
+    h("td", { class: "mono" }, p.name),
+    h("td", { class: "small" }, p.emails.join(", ") || h("span", { class: "dim" }, "–")),
+    h("td", { class: "small" }, p.email_domains.join(", ") || h("span", { class: "dim" }, "–")),
+    h("td", { class: "small" }, p.used_by.length ? p.used_by.map((f) => f.split(".")[0]).join(", ") : h("span", { class: "dim" }, "nothing")),
+    h("td", { class: "right" }, h("div", { class: "row", style: "justify-content:flex-end" },
+      btn("Change", () => policyDialog(r.policies, p, reload), { class: "small" }),
+      p.name !== "me" ? btn("Remove", () => removePolicy(r.policies, p, reload), { class: "small danger", disabled: p.used_by.length > 0,
+        title: p.used_by.length ? "A published preview uses it" : "" }) : null)))),
+  { empty: "previews.toml has no policy yet." }),
+  { flush: true, class: "mt", actions: btn("Add a policy", () => policyDialog(r.policies, null, reload), { icon: "plus", class: "small" }) }),
+
+  h("div", { class: "small muted mt" }, "A change of a policy's emails reaches Cloudflare through sbx previews --sync, which the portal runs after each save. "
+    + "To publish a port: sbx publish <name> <port> --policy <policy> --host <label>."));
+}
+
+// --- pages: exposure ------------------------------------------------------------------------
+
+function levelPill(level) {
+  const [text, kind] = { high: ["high", "fail"], medium: ["medium", "warn"], low: ["low", "info"], none: ["none", "ok"] }[level] || [level, ""];
+  return pill(text, kind, true);
+}
+
+async function pageExposure(main) {
+  const sub = "What reaches out of each sandbox, and which credentials are in it. The rules are in docs/security.md.";
+  page(main, { title: "Exposure", sub }, h("div", { class: "loading" }, h("span", { class: "spin" }), " Asking each running sandbox…"));
+  const r = await GET("/api/exposure");
+  const rows = r.sandboxes;
+  const n = (lvl) => rows.filter((x) => x.level === lvl).length;
+  const logins = rows.filter((x) => x.login).length;
+  const previews = rows.reduce((a, x) => a + (x.previews ? x.previews.length : 0), 0);
+  const where = (w) => w === "sidecar" ? pill("in the sidecar", "ok") : w === "vm" ? pill("in the VM", "warn")
+    : w === "ssh-agent" ? h("span", { class: "muted small" }, "your SSH agent, for clones") : h("span", { class: "dim" }, "–");
+  const unknown = (x, why) => x.status !== "running" ? h("span", { class: "dim", title: why || "" }, x.error ? "not reached" : "stopped") : null;
+  page(main, { title: "Exposure", sub, actions: [btn("Check again", () => render(), { icon: "refresh", class: "primary" })] },
+  Object.entries(r.errors || {}).map(([k, v]) => banner("fail", h("b", {}, `${k}: `), v)),
+  banner(n("high") ? "fail" : n("medium") ? "warn" : "ok",
+    h("b", {}, `Sandboxes: ${n("high")} high, ${n("medium")} medium, ${n("low")} low. `),
+    `${logins} sandbox(es) hold a claude.ai login; ${r.mac.previews.set_up ? `${previews} public preview(s)` : "previews are not set up"}.`),
+
+  card("Sandboxes", table(["Sandbox", "Level", "claude.ai login", "Claude token", "Git tokens", "Public previews", "Tailnet ports", "~/share", "#Snapshots"],
+    rows.map((x) => h("tr", {},
+      h("td", {}, h("a", { href: `#/sandboxes/${enc(x.name)}` }, x.name), " ", profilePill(x.profile)),
+      h("td", {}, levelPill(x.level)),
+      h("td", {}, unknown(x, x.error) || (x.login
+        ? h("div", {}, h("a", { href: `#/sandboxes/${enc(x.name)}/remote` }, pill("signed in", x.profile === "agent" ? "fail" : "warn")),
+          x.rc === "active" ? h("div", { class: "muted small" }, "Remote Control runs") : null)
+        : h("span", { class: "dim" }, "none"))),
+      h("td", {}, where(x.claude_token)),
+      h("td", {}, where(x.git), x.git_tokens.length ? h("div", { class: "muted small" }, x.git_tokens.join(", ")) : null),
+      h("td", {}, x.previews === null
+        ? h("span", { class: "dim", title: r.mac.previews.set_up ? "no sidecar, or Cloudflare did not answer" : "previews are not set up" }, "–")
+        : x.previews.length ? h("div", { class: "stack" }, x.previews.map((p) => h("div", { class: "small" },
+          h("a", { href: p.url, target: "_blank", rel: "noopener" }, p.url.replace("https://", "")), h("span", { class: "muted" }, ` → ${p.port}, policy ${p.policy}`))))
+          : h("span", { class: "dim" }, "none")),
+      h("td", {}, unknown(x) || (x.ports.length
+        ? h("a", { href: `#/sandboxes/${enc(x.name)}/ports`, title: x.ports.map((p) => `${p.port} ${p.process}`).join("\n") }, `${x.ports.length} port(s)`)
+        : h("span", { class: "dim" }, "none"))),
+      h("td", {}, unknown(x) || (x.share ? `${x.share} item(s)` : h("span", { class: "dim" }, "empty"))),
+      h("td", { class: "num" }, x.snapshots ?? "–")))), { flush: true, class: "mt" }),
+
+  (() => {
+    // The high and medium findings; the low ones (ports, ~/share, copies in
+    // snapshots) are in the table, and a button lists them too.
+    const order = { high: 0, medium: 1, low: 2 };
+    const all = rows.flatMap((x) => x.notes.map((note) => ({ ...note, box: x.name }))).sort((a, b) => order[a.level] - order[b.level]);
+    const lows = all.filter((f) => f.level === "low");
+    const list = h("div");
+    const item = (f) => h("div", { class: "item" }, levelPill(f.level),
+      h("div", { class: "name" }, h("a", { href: `#/sandboxes/${enc(f.box)}` }, f.box)), h("div", { class: "detail" }, f.text));
+    const show = (withLow) => add(clear(list), all.length
+      ? h("div", { class: "checklist" }, all.filter((f) => withLow || f.level !== "low").map(item))
+      : h("div", { class: "empty" }, "Nothing reaches out of the sandboxes."));
+    show(false);
+    let open = false;
+    const toggle = lows.length ? btn(`Show the ${lows.length} low findings`, () => {
+      open = !open; show(open); toggle.lastChild.textContent = open ? "Hide the low findings" : `Show the ${lows.length} low findings`;
+    }, { class: "small" }) : null;
+    return card("Findings", list, { flush: true, class: "mt", actions: toggle });
+  })(),
+
+  h("div", { class: "grid cols-2 mt" },
+    card("This Mac and your accounts", kv([
+      ["The portal", "this Mac only (127.0.0.1), with a session token"],
+      ["Claude token", r.mac.claude.stored ? h("span", {}, pill("stored", "ok"), ` expires ${r.mac.claude.expires || "?"}`,
+        r.mac.claude.warning ? h("div", { class: "small" }, pill("soon", "warn"), " ", r.mac.claude.warning) : null) : h("span", { class: "dim" }, "none")],
+      ["Agent sidecars", r.mac.settings.agent_sidecar ? pill("on", "ok") : pill("off: the tokens are in the VM", "fail")],
+      ["sidecar_claude", r.mac.settings.sidecar_claude === "proxy" ? pill("proxy", "ok") : pill(r.mac.settings.sidecar_claude, "warn")],
+      ["Remote Control mode", h("span", { class: "mono" }, r.mac.settings.remote_control_mode)],
+    ])),
+    card("Who can open a preview", r.mac.previews.set_up
+      ? h("div", { class: "stack" }, h("div", { class: "small muted" }, `Previews at *.${r.mac.previews.zone}, behind Cloudflare Access. The policies are in previews.toml on this Mac.`),
+        table(["Policy", "Emails", "Email domains"], r.mac.previews.policies.map((p) => h("tr", {},
+          h("td", { class: "mono" }, p.name), h("td", { class: "small" }, p.emails.join(", ") || "–"), h("td", { class: "small" }, p.email_domains.join(", ") || "–")))))
+      : h("div", { class: "small muted" }, "Previews are not set up. `sbx cloudflare-setup` sets them up; docs/getting-started.md, step 8, has the steps."))));
+}
 
 async function pageChecks(main) {
   const out = h("div");

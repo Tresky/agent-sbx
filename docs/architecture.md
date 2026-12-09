@@ -759,6 +759,40 @@ The page puts each text from the server into the DOM as text, never as HTML.
 each file. The second step writes the files only when their digest is the
 digest of the files that the user reviewed.
 
+**The Upgrades page** (`sbxlib/upgrades.py`) reads and changes nothing:
+
+- **The pins of each template.** A component setting with a known source of
+  releases (`PINS`) is compared with the newest release. The value comes from
+  the definition, else from the component's `: "${SBX_X:=default}"` line. Odin's
+  `wgpu_version` is compared with the wgpu-native release that `vendor/wgpu`
+  of its Odin binds to (`BINDINGS_VERSION_STRING`), not with the newest one.
+  A pin that is behind gets the TOML lines to put in the definition.
+- **Each running sandbox.** One SSH call reads the versions of its tools and
+  `/etc/sbx/template`. The template's fingerprint there tells whether the
+  sandbox comes from the definition as it is now. `runtime.apply(check=True)`
+  is the check of `sbx update --check`. `sheprd-acp` prints no release, so its
+  install script writes it to `~/.local/state/sbx/sheprd-acp-version`.
+- **This Mac.** herdr, and this checkout against its upstream branch as the
+  last `git fetch` saw it. The page runs no fetch.
+
+The newest releases come from public pages: the redirect of a GitHub
+repository's latest-release page (it has no API rate limit), a raw file of an
+Odin tag, go.dev's list, and Claude Code's release channel. Each request is a
+plain GET with no account and nothing of the user's. `portal/upgrades.json`
+keeps each answer for six hours, and a failure for ten minutes. "Check again"
+ignores the file.
+
+**The Exposure page** (`sbxlib/exposure.py`) reads and changes nothing. For
+each sandbox, Proxmox and the settings tell where the Claude token and the
+git tokens are (the rules of [security.md](security.md#how-secrets-are-handled)),
+and how many snapshots it has. One SSH call to each running sandbox reads a
+full claude.ai login (`claude auth status`, with the token variables unset, as
+`sbx remote-control` reads it), the Remote Control server, the ports that the
+tailnet reaches, and the items in `~/share`. When previews are set up, the
+page asks Cloudflare which hostnames each sandbox publishes. Each finding gets
+a level: a claude.ai login in an agent sandbox is high; a login in a personal
+sandbox, a public preview, or a token in an agent VM is medium.
+
 ## Claude Code
 
 **The subscription token.** `sbx claude-token` runs `claude setup-token`,
@@ -882,10 +916,14 @@ autostart; `onboot` is 0.
   through the port mirror: https when the sandbox has a certificate (with no
   verification on that one private hop), http otherwise or with `--plain`.
 - **Access comes first.** A wildcard Access application for `*.<zone>`, with
-  the policy `me`, exists before any hostname. Another policy
-  (`previews.toml`) gets an application for its hostname alone, which
-  Cloudflare prefers because it is more specific. A policy names emails and
-  email domains only, so a Bypass or an "Everyone" rule cannot be written.
+  the policy `me`, exists before any hostname. A hostname with other policies
+  (`previews.toml`, one `--policy` each) gets an application of its own, which
+  Cloudflare prefers because it is more specific. That application carries
+  `me` first, then the others, so you keep your access to each preview. A
+  policy names emails and email domains only, so a Bypass or an "Everyone"
+  rule cannot be written. Each named policy is one reusable Access policy,
+  `sbx: <name>`, so a change to its emails applies to each hostname that
+  carries it.
 - **The order is the safety:**
 
 ```mermaid
@@ -911,6 +949,22 @@ sequenceDiagram
     cli->>dns: CNAME host → tunnel (last)
     Note over acc,dns: Access before the route, the route before the name:<br/>no moment exists when the hostname is public.
 ```
+
+**Who may open a hostname changes alone.** `sbx publish` with the port and
+the label of a published hostname, and the same service, changes the
+hostname's Access application and nothing else: no route, no DNS record, no
+token to the sidecar, so `cloudflared` keeps running for the other hostnames.
+`sbx previews --sync` puts the emails of `previews.toml` into each `sbx: <name>`
+policy that Cloudflare has; it makes no new one.
+
+**The portal's Previews page** reads every hostname of every `sbx-` tunnel with
+one listing of the Access applications (`Previews.all_published`). A change
+runs the CLI as a job: `sbx publish ... --policy` for who may open a hostname,
+`sbx publish ... --off` to withdraw it, and `sbx previews --sync` after the page
+writes `previews.toml`. The page writes the file with the checks of
+`load_policies`, and refuses to remove a policy that a published hostname
+carries. The portal itself is never published: it listens on `127.0.0.1`, and
+the Cloudflare token stays in the Mac's secret store.
 
 `--off` removes the DNS record first, then the route, then the hostname's
 Access application; the last hostname takes the tunnel with it. `sbx rm`
@@ -1177,14 +1231,23 @@ dependencies):
   commands (`tests/test_host_scripts.py`);
 - `sbx publish` against a fake Cloudflare API: Access before the route
   before the name, the policies file, and that the connector token reaches
-  the sidecar on stdin only (`tests/test_previews.py`);
+  the sidecar on stdin only; several policies with `me` first; a change of
+  who may open a hostname that touches Access only and leaves the sidecar
+  alone; `sbx previews --sync`, which makes no new policy
+  (`tests/test_previews.py`); the Previews page's routes, which refuse to
+  remove a policy that a hostname carries (`tests/test_portal.py`);
 - `sbx autostart`: the tracker's liveness rule, the resumer's commands, and
   that turning it on makes no power, rollback or delete call
   (`tests/test_sessions.py`);
 - Remote Control, `--allow-agent` included, the question before each start,
   and the sign-out of `--off` (`tests/test_remotecontrol.py`; the portal's
   side in `tests/test_portal.py`);
-  the secret store (`tests/test_secretstore.py`).
+- the Upgrades page: the order of versions, the pins with Odin's wgpu pair,
+  the tools in a sandbox, and the cache of the release pages, with no network
+  (`tests/test_upgrades.py`); the Exposure page: where the tokens are for each
+  profile, the ports, and the level of each finding (`tests/test_exposure.py`);
+  both routes in `tests/test_portal.py`;
+- the secret store (`tests/test_secretstore.py`).
 
 **Behaviour tests** (Docker):
 

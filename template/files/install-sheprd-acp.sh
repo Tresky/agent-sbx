@@ -81,4 +81,7 @@ install -d "$HOME/.local/bin"
 install -m 0755 "$tmp/$target/sheprd-acp" "$HOME/.local/bin/sheprd-acp.new"
 mv -f "$HOME/.local/bin/sheprd-acp.new" "$HOME/.local/bin/sheprd-acp"
 "$HOME/.local/bin/sheprd-acp" --version >/dev/null
+# The program prints no release, so the portal's Upgrades page reads it here.
+install -d "$HOME/.local/state/sbx"
+printf '%s\n' "$version" > "$HOME/.local/state/sbx/sheprd-acp-version"
 echo "sheprd-acp $version installed in ~/.local/bin"

@@ -72,7 +72,9 @@ A shared key (the domain, the bridges, the subnets, the IDs) belongs in
   - `sbx doctor --isolation` (it makes one sandbox per profile, three VMs
     with the agent's sidecar, and removes them)
   - `sbx new`, `sbx rm`, `sbx gc`, `sbx rollback`, `sbx snap`
-  - `sbx publish <name> <port>` (a public hostname behind Cloudflare Access),
+  - `sbx publish <name> <port>` (a public hostname behind Cloudflare Access,
+    or a change of who may open it), `sbx previews --sync` (it changes who
+    may open each preview),
     `sbx autostart`, `sbx extend`, `sbx gpu attach|detach`
   - `sbx remote-control` (it puts a full claude.ai login in a sandbox;
     `--allow-agent` puts one in an agent sandbox, where the agent can read it)
@@ -84,7 +86,8 @@ A shared key (the domain, the bridges, the subnets, the IDs) belongs in
 - **These commands are safe to run at any time:** `sbx doctor`, `sbx guide`,
   `sbx list`, `sbx projects`, `sbx inputs <project>`, `sbx versions`,
   `sbx template list`, `sbx template show`, `sbx template components`,
-  `sbx template export`, the listing forms `sbx publish <name>`,
+  `sbx template export`, the listing forms `sbx publish <name>` and
+  `sbx previews`,
   `sbx autostart <name> --status`, `sbx remote-control <name> --status`,
   `sbx claude-token --status`, `sbx git-token --list` and `sbx repo list`,
   `sbx files <name>`, `sbx update --check` (with names or `--all`), and the

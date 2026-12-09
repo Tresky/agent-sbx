@@ -27,8 +27,9 @@ import time
 import tomllib
 from pathlib import Path
 
-from .. import backends as backends_mod, claudetoken, cli, doctor, gittoken, herdr as herdr_mod, names, \
-    remotecontrol, rex as rex_mod, secretstore
+from .. import backends as backends_mod, claudetoken, cli, doctor, exposure as exposure_mod, gittoken, \
+    herdr as herdr_mod, names, previews as previews_mod, remotecontrol, rex as rex_mod, runtime, secretstore, \
+    upgrades as upgrades_mod
 from .. import projects as projects_mod
 from .. import templates as templates_mod
 from ..config import (_ENV_MAP, DEFAULTS_ENV, REPO_ROOT, Config, ConfigError, load as load_config,
@@ -37,7 +38,7 @@ from ..inputs import InputError, load_bindings, preview
 from ..manifest import MANIFEST_PATH, Manifest, ManifestError
 from ..pve import HttpApi, Pve, PveError, Sandbox
 from ..run import CommandError, Runner
-from ..vm import Vm, VmError
+from ..vm import SIDECAR_SSH_PORT, Vm, VmError, sidecar_alias
 from .jobs import Jobs
 
 
@@ -333,43 +334,19 @@ def _ssh(ctx: Context, box: Sandbox, command: str, timeout_hint: str = "") -> st
 # Each port the sandbox listens on. sudo -n: the dev user has sudo with no
 # password, and the process names of other users need it.
 _PORTS = "sudo -n ss -ltnpH 2>/dev/null || ss -ltnH"
-_QUIET_PORTS = {22, 53, 2019, 5355}   # ssh, the resolver, Caddy's admin API, LLMNR
+
+
+def _url_of(cfg: Config, hostname: str):
+    """A port's address on the tailnet. A loopback port goes through the
+    mirror, with TLS when the sandbox has a certificate; a wildcard port
+    (Docker) is reachable as it is."""
+    https = _https(hostname)
+    return lambda port, wildcard: f"{'https' if https and not wildcard else 'http'}://{cfg.fqdn(hostname)}:{port}"
 
 
 def ports(ctx: Context, req, name: str) -> dict:
     box = _box(ctx, name)
-    cfg = ctx.cfg()
-    found: dict[int, dict] = {}
-    for line in _ssh(ctx, box, _PORTS).splitlines():
-        cols = line.split()
-        if len(cols) < 4:
-            continue
-        local = cols[3]
-        addr, _, port = local.rpartition(":")
-        if not port.isdigit():
-            continue
-        addr = addr.strip("[]").split("%")[0]
-        proc = ""
-        if m := re.search(r'users:\(\("([^"]+)"', line):
-            proc = m.group(1)
-        entry = found.setdefault(int(port), {"port": int(port), "addresses": [], "process": "", "mirrored": False})
-        entry["addresses"].append(addr)
-        if proc in ("caddy", "python3") and addr not in ("127.0.0.1", "::1", "*", "0.0.0.0", "::"):
-            entry["mirrored"] = True   # the port mirror's own listener on the routed address
-        elif proc and not entry["process"]:
-            entry["process"] = proc
-    out = []
-    https = _https(box.hostname)
-    for port, e in sorted(found.items()):
-        loopback = all(a in ("127.0.0.1", "::1", "127.0.0.53", "127.0.0.54") for a in e["addresses"])
-        wildcard = any(a in ("*", "0.0.0.0", "::") for a in e["addresses"])
-        # A loopback port goes through the mirror, with TLS when the sandbox has
-        # a certificate; a wildcard port (Docker) is reachable as it is.
-        scheme = "https" if https and not wildcard else "http"
-        e.update(system=port in _QUIET_PORTS, reachable=wildcard or e["mirrored"] or loopback,
-                 url=f"{scheme}://{cfg.fqdn(box.hostname)}:{port}")
-        out.append(e)
-    return {"ports": out}
+    return {"ports": exposure_mod.parse_ports(_ssh(ctx, box, _PORTS), _url_of(ctx.cfg(), box.hostname))}
 
 
 _SECTIONS = r"""
@@ -671,11 +648,313 @@ def rc_action(ctx: Context, req, name: str) -> dict:
     raise bad("action must be login, code, enable or off")
 
 
+# --- upgrades and exposure ----------------------------------------------------
+
+def _each_running(boxes: list[Sandbox], fn, workers: int = 8) -> dict[str, tuple]:
+    """fn(box) for each running sandbox, side by side: {hostname: (result, error)}."""
+    from concurrent.futures import ThreadPoolExecutor
+    running = [b for b in boxes if b.status == "running"]
+
+    def one(b):
+        try:
+            return b.hostname, fn(b), None
+        except (VmError, CommandError, HttpError) as exc:
+            return b.hostname, None, str(exc)
+
+    if not running:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(running))) as pool:
+        return {host: (result, err) for host, result, err in pool.map(one, running)}
+
+
+def _probe(ctx: Context, box: Sandbox, script: str) -> str:
+    done = _vm(ctx, box).run(script, check=False)
+    if done.code == 255:
+        raise VmError(f"{box.hostname} does not answer on SSH")
+    return done.stdout
+
+
+def _mac_versions(ctx: Context, up: upgrades_mod.Upstream) -> dict:
+    out: dict = {"herdr": None, "sbx": None}
+    if herdr_mod.available():
+        done = ctx.runner.run(["herdr", "--version"], check=False)
+        m = re.search(r"(\d+\.\d+\.\d+)", done.stdout or "")
+        latest, err = up.get("github:herdrdev/herdr")
+        latest = latest.removeprefix("v") if latest else None
+        version = m.group(1) if m else None
+        out["herdr"] = {"version": version, "latest": latest, "error": err,
+                        "status": upgrades_mod.compare(version, latest) if version and latest else "unknown"}
+    # This checkout against its upstream branch, as the last `git fetch` saw it.
+    done = ctx.runner.run(["git", "-C", str(REPO_ROOT), "rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
+                          check=False)
+    counts = (done.stdout or "").split()
+    if len(counts) == 2 and all(c.isdigit() for c in counts):
+        try:
+            fetched = (REPO_ROOT / ".git" / "FETCH_HEAD").stat().st_mtime
+        except OSError:
+            fetched = None
+        out["sbx"] = {"ahead": int(counts[0]), "behind": int(counts[1]), "fetched": fetched}
+    return out
+
+
+def upgrades(ctx: Context, req) -> dict:
+    cfg = ctx.cfg()
+    up = upgrades_mod.Upstream(state_dir() / "portal" / "upgrades.json", refresh=req.query.get("refresh") == "1")
+    out: dict = {"errors": {}}
+    try:
+        defs = cli._definitions()
+    except ConfigError as exc:
+        defs = {}
+        out["errors"]["templates"] = str(exc)
+    boxes, built, sidecars = [], {}, {}
+    try:
+        pve = ctx.pve(cfg)
+        resources = pve.resources()
+        boxes, built, sidecars = pve.sandboxes(resources), pve.templates(resources), pve.sidecars()
+    except PveError as exc:
+        out["errors"]["pve"] = str(exc)
+    out["templates"], _ = _template_states(cfg, built, [_box_dict(cfg, b) for b in boxes])
+    out["pins"] = upgrades_mod.pins(defs, up)
+    # Each source once, before the sandboxes ask side by side.
+    for _, source in upgrades_mod.TOOLS.values():
+        if source:
+            up.get(source)
+    fps = upgrades_mod.fingerprints(defs)
+
+    def check(box: Sandbox) -> dict:
+        facts, tools = upgrades_mod.sandbox_tools(_probe(ctx, box, upgrades_mod.PROBE), up)
+        vm = _vm(ctx, box)
+        report = runtime.apply(vm, cfg, box.hostname, box.profile, check=True)
+        stale = list(report.changed)
+        if box.hostname in sidecars:
+            sc = Vm(cfg, ctx.runner, box.hostname, port=SIDECAR_SSH_PORT, alias=sidecar_alias(cfg, box.hostname))
+            if runtime.apply_sidecar(sc, check=True):
+                stale.append("sidecar")
+        return {"build": upgrades_mod.build_state(facts, fps), "built_from": facts.get("SBX_TEMPLATE_NAME"),
+                "tools": tools, "runtime": stale, "kept": list(report.kept)}
+
+    checked = _each_running(boxes, check)
+    out["sandboxes"] = []
+    for box in boxes:
+        result, err = checked.get(box.hostname, (None, None))
+        out["sandboxes"].append({"name": box.hostname[4:], "status": box.status, "template": box.template,
+                                 "error": err, **(result or {})})
+    out["mac"] = _mac_versions(ctx, up)
+    up.save()
+    out["checked_at"] = up.checked_at
+    return out
+
+
+def exposure(ctx: Context, req) -> dict:
+    cfg = ctx.cfg()
+    out: dict = {"errors": {}}
+    boxes, sidecars = [], {}
+    pve = None
+    try:
+        pve = ctx.pve(cfg)
+        boxes, sidecars = pve.sandboxes(), pve.sidecars()
+    except PveError as exc:
+        out["errors"]["pve"] = str(exc)
+    # The previews, when they are set up: each sandbox with a sidecar publishes
+    # its list, which may be empty.
+    set_up = _previews_set_up(cfg)
+    published: dict[str, list] = {}
+    if set_up:
+        try:
+            for item in _published(ctx, cfg):
+                published.setdefault(item["sandbox"], []).append(
+                    {"url": item["url"], "port": item["port"], "policy": ", ".join(item["policies"])})
+            for box in boxes:
+                if box.hostname in sidecars:
+                    published.setdefault(box.hostname, [])
+        except (previews_mod.PreviewError, ConfigError, CommandError) as exc:
+            out["errors"]["previews"] = str(exc)
+            published = {}
+    snapshots: dict[str, int | None] = {}
+    for box in boxes:
+        try:
+            snapshots[box.hostname] = len([s for s in pve.api("GET", _vm_path(box, "/snapshot")) or []
+                                           if s.get("name") != "current"])
+        except PveError:
+            snapshots[box.hostname] = None
+    probes = _each_running(boxes, lambda b: _probe(ctx, b, exposure_mod.PROBE))
+    rex = "rex" in cfg.backends
+    out["sandboxes"] = []
+    for box in boxes:
+        probe, err = probes.get(box.hostname, (None, None))
+        # None: not known (no previews set up, no sidecar, or Cloudflare did not answer).
+        shown = published.get(box.hostname) if box.hostname in published else None
+        row = exposure_mod.sandbox_row(
+            box, cfg, sidecar=box.hostname in sidecars, snapshots=snapshots.get(box.hostname), probe=probe,
+            previews=shown, rex=rex, url_of=_url_of(cfg, box.hostname))
+        row["error"] = err
+        out["sandboxes"].append(row)
+    try:
+        policies = [{"name": p.name, "emails": p.emails, "email_domains": p.email_domains}
+                    for p in previews_mod.load_policies().values()] if set_up else []
+    except ConfigError as exc:
+        policies = []
+        out["errors"]["policies"] = str(exc)
+    out["mac"] = {"claude": _claude_status(ctx),
+                  "previews": {"set_up": set_up, "zone": cfg.preview_zone, "policies": policies},
+                  "settings": {"agent_sidecar": cfg.agent_sidecar, "sidecar_claude": cfg.sidecar_claude,
+                               "remote_control_mode": cfg.remote_control_mode, "backends": cfg.backends}}
+    return out
+
+
+# --- previews -------------------------------------------------------------------
+#
+# The portal stays on this Mac. Cloudflare Access guards each published
+# hostname, and a person of a policy reaches those hostnames only. A change
+# runs `sbx publish` or `sbx previews` as a job, with the CLI's own checks.
+
+_PREVIEW_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+
+
+def _previews_set_up(cfg: Config) -> bool:
+    return bool(cfg.preview_zone and cfg.cloudflare_account_id and cfg.cloudflare_token_command)
+
+
+def _published(ctx: Context, cfg: Config) -> list[dict]:
+    """Every published hostname, with its label and sandbox name, or an error."""
+    zone = "." + cfg.preview_zone
+    return [{**i, "url": f"https://{i['fqdn']}", "label": i["fqdn"].removesuffix(zone),
+             "name": i["sandbox"].removeprefix(names.PREFIX)}
+            for i in cli._previews(cfg, ctx.runner).all_published()]
+
+
+def previews_page(ctx: Context, req) -> dict:
+    cfg = ctx.cfg()
+    out: dict = {"set_up": _previews_set_up(cfg), "zone": cfg.preview_zone, "items": [], "policies": [],
+                 "sandboxes": [], "errors": {}}
+    boxes, sidecars = [], {}
+    try:
+        pve = ctx.pve(cfg)
+        boxes, sidecars = pve.sandboxes(), pve.sidecars()
+    except PveError as exc:
+        out["errors"]["pve"] = str(exc)
+    out["sandboxes"] = [{"name": b.hostname[len(names.PREFIX):], "status": b.status, "can_publish": b.hostname in sidecars}
+                        for b in boxes]
+    if out["set_up"]:
+        try:
+            live = {b.hostname for b in boxes}
+            out["items"] = [{**i, "sandbox_live": i["sandbox"] in live} for i in _published(ctx, cfg)]
+        except (previews_mod.PreviewError, ConfigError, CommandError) as exc:
+            out["errors"]["cloudflare"] = str(exc)
+    try:
+        policies = previews_mod.load_policies()
+    except ConfigError as exc:
+        policies = {}
+        if out["set_up"]:
+            out["errors"]["policies"] = str(exc)
+    used: dict[str, list[str]] = {}
+    for item in out["items"]:
+        for n in item["policies"]:
+            used.setdefault(n, []).append(item["fqdn"])
+    out["policies"] = [{"name": p.name, "emails": p.emails, "email_domains": p.email_domains,
+                        "used_by": used.get(p.name, [])} for p in policies.values()]
+    return out
+
+
+def preview_withdraw(ctx: Context, req) -> dict:
+    cfg = ctx.cfg()
+    box = _box(ctx, _str(req.body, "sandbox", _BOX_RE, required=True))
+    label = _str(req.body, "label", _PREVIEW_LABEL_RE, required=True)
+    return _job(ctx.jobs.run_sbx(["publish", box.hostname[len(names.PREFIX):], f"--host={label}", "--off"],
+                                 f"Withdraw https://{label}.{cfg.preview_zone}", f"sandbox:{box.hostname}"))
+
+
+def preview_access(ctx: Context, req) -> dict:
+    """Who may open a published hostname: `sbx publish` again, with the same
+    port and label, changes Cloudflare Access only."""
+    cfg = ctx.cfg()
+    box = _box(ctx, _str(req.body, "sandbox", _BOX_RE, required=True))
+    label = _str(req.body, "label", _PREVIEW_LABEL_RE, required=True)
+    port = _int(req.body, "port", 1, 65535)
+    if port is None:
+        raise bad("port is missing")
+    chosen = _names_list(req.body, "policies", _PREVIEW_LABEL_RE) or [previews_mod.DEFAULT_POLICY]
+    # The service must stay the same, or the CLI publishes the route again.
+    plain = ["--plain"] if req.body.get("plain") is True else []
+    args = ["publish", box.hostname[len(names.PREFIX):], str(port), f"--host={label}",
+            *[f"--policy={p}" for p in chosen], *plain]
+    return _job(ctx.jobs.run_sbx(args, f"Change who may open https://{label}.{cfg.preview_zone}",
+                                 f"sandbox:{box.hostname}"))
+
+
+def _policy_rows(body: dict) -> list[tuple[str, list[str], list[str]]]:
+    rows = body.get("policies")
+    if not isinstance(rows, list) or not rows:
+        raise bad("policies must be a list")
+    out = []
+    for r in rows:
+        if not isinstance(r, dict):
+            raise bad("each policy must be an object")
+        name = _str(r, "name", _PREVIEW_LABEL_RE, required=True)
+        lists = []
+        for key in ("emails", "email_domains"):
+            value = r.get(key) or []
+            if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                raise bad(f"{name}: {key} must be a list of text")
+            lists.append([v.strip() for v in value if v.strip()])
+        out.append((name, lists[0], lists[1]))
+    return out
+
+
+def previews_policies_save(ctx: Context, req) -> dict:
+    """previews.toml from the page, with the checks of every reader of the
+    file. A policy that a live preview uses cannot go. Then `sbx previews
+    --sync` brings the policies at Cloudflare up to date."""
+    cfg = ctx.cfg()
+    lines = ["# Who may open a preview (sbx publish): emails and email domains only.",
+             "# The portal writes this file; docs/usage.md, \"Previews\", explains it.", ""]
+    for name, emails, domains in _policy_rows(req.body):
+        lines.append(f"[policy.{name}]")
+        if emails:
+            lines.append(f"emails = {json.dumps(emails)}")
+        if domains:
+            lines.append(f"email_domains = {json.dumps(domains)}")
+        lines.append("")
+    path = previews_mod.policies_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_path = path.with_name(path.name + ".new")
+    new_path.write_text("\n".join(lines))
+    try:
+        new = previews_mod.load_policies(new_path)
+    except (ConfigError, tomllib.TOMLDecodeError) as exc:
+        new_path.unlink(missing_ok=True)
+        raise bad(str(exc)) from None
+    if _previews_set_up(cfg):
+        try:
+            old = set(previews_mod.load_policies()) if path.exists() else set()
+            in_use = {n for item in _published(ctx, cfg) for n in item["policies"]}
+        except (previews_mod.PreviewError, ConfigError, CommandError) as exc:
+            new_path.unlink(missing_ok=True)
+            raise HttpError(502, f"Cloudflare did not answer, so the portal cannot see which policies are in use: {exc}")
+        gone = sorted((old & in_use) - set(new))
+        if gone:
+            new_path.unlink(missing_ok=True)
+            raise HttpError(409, f"a published preview uses {', '.join(gone)}; change who may open it first")
+    os.replace(new_path, path)
+    if not _previews_set_up(cfg):
+        return {"saved": True}
+    return _job(ctx.jobs.run_sbx(["previews", "--sync"], "Bring the preview policies at Cloudflare up to date",
+                                 "previews"))
+
+
+def sandbox_update(ctx: Context, req, name: str) -> dict:
+    box = _box(ctx, name)
+    return _job(ctx.jobs.run_sbx(["update", box.hostname[4:]], f"Update the sbx files in {box.hostname}",
+                                 f"sandbox:{box.hostname}"))
+
+
 # --- Terminal -----------------------------------------------------------------
 
 # The commands that need a terminal: the host's root password, a browser
-# sign-in, or an interactive shell. The portal opens them in Terminal.app.
-_TERMINAL = {"ssh", "setup", "template", "claude-token", "remote-control", "herdr", "doctor", "git-token"}
+# sign-in, an interactive shell, or a hidden prompt for a token (the Cloudflare
+# token of `sbx cloudflare-setup`). The portal opens them in Terminal.app.
+_TERMINAL = {"ssh", "setup", "template", "claude-token", "remote-control", "herdr", "doctor", "git-token",
+             "cloudflare-setup"}
 
 
 def _applescript_string(text: str) -> str:
@@ -1285,6 +1564,7 @@ ROUTES = [
     ("POST", rf"/api/sandboxes/{_N}/gpu", gpu),
     ("GET", rf"/api/sandboxes/{_N}/remote-control", rc_status),
     ("POST", rf"/api/sandboxes/{_N}/remote-control", rc_action),
+    ("POST", rf"/api/sandboxes/{_N}/update", sandbox_update),
     ("GET", r"/api/logs", log_names),
     ("GET", r"/api/tasks/(?P<node>[A-Za-z0-9-]+)/(?P<upid>UPID:[^/]+)", task_log),
     ("POST", r"/api/gc", gc),
@@ -1316,6 +1596,12 @@ ROUTES = [
     ("PUT", r"/api/settings", settings_save),
     ("PUT", r"/api/settings/raw", settings_raw),
     ("GET", r"/api/checks", checks),
+    ("GET", r"/api/upgrades", upgrades),
+    ("GET", r"/api/exposure", exposure),
+    ("GET", r"/api/previews", previews_page),
+    ("POST", r"/api/previews/withdraw", preview_withdraw),
+    ("POST", r"/api/previews/access", preview_access),
+    ("PUT", r"/api/previews/policies", previews_policies_save),
     ("POST", r"/api/checks/isolation", isolation),
     ("GET", r"/api/jobs", jobs),
     ("GET", r"/api/jobs/(?P<job_id>[0-9a-f-]{1,40})", job),

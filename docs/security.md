@@ -309,3 +309,6 @@ Mac trusts.
    probe sandboxes.
 3. In the Tailscale admin console, make sure that no policy rule has `*`, the
    gateway's tag, or a sandbox subnet as a source.
+4. Open the Exposure page of the portal (`sbx web`). It shows, for each
+   sandbox, a claude.ai login, the public previews, the ports on your
+   tailnet, and where the tokens are.

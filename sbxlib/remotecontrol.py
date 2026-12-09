@@ -138,11 +138,18 @@ def install_files(vm: Vm) -> None:
     vm.run("systemctl --user daemon-reload")
 
 
+# A full-scope login, as `claude auth status` reports it. The long-lived token
+# also reports loggedIn, so the env vars are unset for the check.
+LOGIN_CHECK = f"env {_ENV_U} claude auth status 2>/dev/null"
+
+
+def parse_logged_in(text: str) -> bool:
+    return '"loggedIn": true' in text and '"claude.ai"' in text
+
+
 def logged_in(vm: Vm) -> bool:
-    """A full-scope login, as `claude auth status` reports it. The long-lived
-    token also reports loggedIn, so the env var is unset for the check."""
-    done = vm.run(f"env {_ENV_U} claude auth status 2>/dev/null", check=False)
-    return done.code == 0 and '"loggedIn": true' in done.stdout and '"claude.ai"' in done.stdout
+    done = vm.run(LOGIN_CHECK, check=False)
+    return done.code == 0 and parse_logged_in(done.stdout)
 
 
 def _capture(vm: Vm, session: str) -> str:
