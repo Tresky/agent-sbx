@@ -233,8 +233,15 @@ secret by accident.
   your organization. A personal sandbox gets it; an agent sandbox only through
   `sbx remote-control <name> --allow-agent`, per sandbox, from your own
   command, never from a setting or a project. The sign-in then lives in the
-  VM, not in the sidecar, and the agent can read it. Revoke it at claude.ai
-  (Settings, then the sessions) or remove the sandbox.
+  VM, not in the sidecar, and the agent can read it.
+- Before each start of Remote Control, in each profile, sbx shows these
+  risks, and you type the sandbox's name. No option skips the question.
+- `sbx remote-control <name> --off` signs the sandbox out. A snapshot taken
+  after the sign-in keeps a copy, so revoke the login at claude.ai too
+  (Settings, then the sessions). An API key that the login made stays valid
+  until you delete it in the Claude Console.
+- A person who gets into your claude.ai account can run commands in each
+  sandbox that runs Remote Control.
 
 **The portal.** `sbx web` listens on your Mac only, and each request needs its
 session token. A web page on another site cannot drive it.

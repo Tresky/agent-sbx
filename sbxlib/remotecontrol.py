@@ -22,6 +22,10 @@ agent sandbox gets it only through `sbx remote-control <name> --allow-agent`:
 one sandbox at a time, by the user's own hand, never from a setting or a
 project's recipe, and never from `sbx new`.
 
+Each start, in each profile, shows risks() and waits for the user to type the
+sandbox's name; no switch skips that. `--off` stops the server and signs the
+sandbox out, so the login leaves the VM with the server.
+
 In an agent sandbox with the Claude proxy, ANTHROPIC_BASE_URL and
 ANTHROPIC_AUTH_TOKEN point Claude Code at the sidecar, and they would take
 precedence over the login. The login, its check and the server run without
@@ -38,7 +42,28 @@ from .vm import Vm, VmError
 
 ENV_FILE = ".config/sbx/remote-control.env"
 LOG_FILE = ".local/state/sbx/remote-control.log"
+# Where `claude auth login` keeps the full login on Linux.
+LOGIN_FILE = ".claude/.credentials.json"
 ALLOWED_PROFILE = "personal"
+
+
+def risks(profile: str) -> list[str]:
+    """What the full login puts at risk. The CLI and the portal show this list
+    before each start of Remote Control, and the user confirms it each time."""
+    items = [
+        "Each process in the sandbox can read the login: Claude Code, the packages it installs, "
+        "the code of the project.",
+        "A copy of the login works from any computer until you revoke it.",
+        "The login can make API keys on your organization. Such a key stays valid after you "
+        "revoke the login: delete it in the Claude Console.",
+        "A person who gets into your claude.ai account can run commands in the sandbox "
+        "through the Claude app.",
+        "A snapshot that you take after the sign-in keeps a copy of the login.",
+    ]
+    if profile != ALLOWED_PROFILE:
+        items.insert(1, "This is an agent sandbox: a hostile web page or file can make the agent "
+                        "send the login out.")
+    return items
 
 
 # The variables that would take precedence over the full login: the long-lived
@@ -55,7 +80,9 @@ def check_profile(profile: str, hostname: str, allow_agent: bool = False) -> Non
 UNIT = "sbx-remote-control"
 LOGIN_SESSION = "sbx-login"
 SERVER_SESSION = "sbx-rc"
-_URL_RE = re.compile(r"https://claude\.com/[^\s\x1b]+")
+# The sign-in link of `claude auth login`: claude.com/cai/... before Claude
+# Code 2.1.336, claude.ai/oauth/... from it on.
+_URL_RE = re.compile(r"https://claude\.(?:com|ai)/[^\s\x1b]+")
 
 WRAPPER = f"""#!/bin/sh
 # The Claude Code Remote Control server for this sandbox. Started by the
@@ -202,8 +229,16 @@ def enable(vm: Vm, directory: str, name: str, mode: str, spawn: str = "same-dir"
     return "started; no status line yet"
 
 
-def disable(vm: Vm) -> None:
-    vm.run(f"systemctl --user disable --now {UNIT} >/dev/null 2>&1 || true; rm -f {shlex.quote(ENV_FILE)}", check=False)
+def disable(vm: Vm) -> bool:
+    """Stop the server and sign the sandbox out of claude.ai: `claude auth
+    logout`, then the file itself if the logout left it. Returns whether the
+    login is gone. A snapshot taken after the sign-in keeps its copy; only a
+    revoke at claude.ai stops that one. A session that `sbx autostart` resumes
+    later finds no login, and runs in a terminal only."""
+    done = vm.run(f"systemctl --user disable --now {UNIT} >/dev/null 2>&1 || true; rm -f {shlex.quote(ENV_FILE)}; "
+                  f"env {_ENV_U} claude auth logout >/dev/null 2>&1; rm -f ~/{LOGIN_FILE}; "
+                  f"test -e ~/{LOGIN_FILE} || echo SBX_LOGIN_GONE", check=False)
+    return "SBX_LOGIN_GONE" in done.stdout
 
 
 def status(vm: Vm) -> str:

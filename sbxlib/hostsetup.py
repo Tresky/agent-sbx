@@ -524,7 +524,7 @@ class Wizard:
         if self.cli._has_ssh_include():
             self.cli.info("~/.ssh/config already includes the sbx block")
         elif _yes("Add `Include ~/.config/sbx/ssh_config` to the top of ~/.ssh/config? "
-                  "`ssh sbx-<name>` and herdr need it."):
+                  "`ssh sbx-<name>`, herdr and Rex need it."):
             self.cli._add_ssh_include()
         if shutil.which("mkcert") is None:
             self.cli.warn("mkcert is not installed; sandboxes serve http:// only. Install: brew install mkcert")

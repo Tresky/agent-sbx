@@ -182,6 +182,26 @@ class PortalTest(unittest.TestCase):
                 self.assertTrue(got["text"].startswith("#"))
 
     # --- changes ---
+    def test_remote_control_starts_only_after_the_confirmation(self):
+        self.fake.resources.append({"type": "qemu", "vmid": 9102, "name": "sbx-me", "node": "pve",
+                                    "status": "running", "tags": "sbx;sbx-personal;sbx-tpl-rails"})
+        url = "https://claude.ai/oauth/authorize?x=1"
+        with mock.patch("sbxlib.portal.api.remotecontrol.logged_in", return_value=False), \
+             mock.patch("sbxlib.portal.api.remotecontrol.start_login", return_value=url) as start, \
+             mock.patch("sbxlib.portal.api.remotecontrol.enable") as enable:
+            for action in ("login", "enable"):
+                for body in ({"action": action}, {"action": action, "confirmed": "yes"}):
+                    status, got, _ = self.request("POST", "/api/sandboxes/me/remote-control", body)
+                    self.assertEqual(status, 400, (body, got))
+            start.assert_not_called()
+            enable.assert_not_called()
+            # Controlled pair: the same request with the answer goes through.
+            status, got, _ = self.request("POST", "/api/sandboxes/me/remote-control",
+                                          {"action": "login", "confirmed": True})
+            self.assertEqual((status, got), (200, {"url": url}))
+        status, got, _ = self.request("GET", "/api/sandboxes/me/remote-control")
+        self.assertIn("API keys", " ".join(got["risks"]))
+
     def test_the_expiry_keeps_the_other_tags(self):
         status, body, _ = self.request("POST", "/api/sandboxes/lab/expiry", {"days": 5})
         self.assertEqual(status, 200)

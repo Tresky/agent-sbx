@@ -407,17 +407,25 @@ To change the apps of a sandbox later:
 sbx herdr lab             add the sandbox to the herdr sidebar
 sbx herdr lab --attach    open one full herdr window on this sandbox
 sbx herdr lab --off       take it out of the herdr sidebar
-sbx rex lab               add the sandbox to your Rex hosts
-sbx rex lab --off         take it out of your Rex hosts
+sbx rex lab               check the sandbox for Rex, and print the address to add
+sbx rex lab --off         remove its entry from your Rex hosts
 sbx layout lab            build the project's panes again in each app that has it
 ```
 
-Rex needs two things:
+Rex, as herdr, is in the core of every template: no definition names it. Rex
+needs the Rex app on your Mac, and sbx finds its CLI inside the app. A sandbox
+from a template that was built before Rex joined the core has no Rex. In it,
+`sbx rex <name>` installs Rex with the template's own script, and
+`sbx new --backend rex` does the same before the 'clean' snapshot.
 
-1. The Rex app on your Mac. sbx finds its CLI inside the app.
-2. The `rex` component in the sandbox's template: add `"rex"` to `components`
-   in its definition, and run `sbx template rebuild <template>`. A sandbox
-   from a template without it is not put in Rex, and sbx says why.
+sbx adds the herdr machine itself, but it adds no Rex host. The Rex app shows
+only the hosts that it added itself, so sbx prints the sandbox's address. Add
+it once in the app:
+
+1. In the Rex app, open the Command Palette.
+2. Pick "Add Remote Host…".
+3. Type `ssh://dev@sbx-lab`. Use the short name: an address with the domain
+   does not connect.
 
 **Warning:** an agent in an agent sandbox can ask the Rex app to act on your
 Mac or phone. Keep Remote Control off in the Rex app on each device
@@ -476,15 +484,21 @@ sandbox. It needs a full claude.ai sign-in, one time per sandbox.
 
 1. `sbx new` starts the sign-in at its end for a personal sandbox, when a
    terminal is present. Later, run `sbx remote-control <name>`.
-2. sbx opens the sign-in URL on your Mac. Click **Authorize**, then paste the
+2. sbx shows the risks of the full login. Type the sandbox's name to
+   continue. sbx asks this before each start, and no option skips it.
+3. sbx opens the sign-in URL on your Mac. Click **Authorize**, then paste the
    code that the page shows.
-3. The server runs as a service in the sandbox and restarts by itself.
+4. The server runs as a service in the sandbox and restarts by itself.
 
 ```
 sbx remote-control <name> --status   the server's state
-sbx remote-control <name> --off      stop the server
+sbx remote-control <name> --off      stop the server and sign the sandbox out
 sbx remote-control <name> --mode bypassPermissions   the permission mode of its sessions
 ```
+
+`--off` removes the login from the sandbox. A snapshot that you took after
+the sign-in keeps a copy, so revoke the login at claude.ai too
+([security.md](security.md)).
 
 `--no-remote-control` on `sbx new` skips it; `--remote-control-mode` sets
 the mode.
@@ -492,7 +506,7 @@ the mode.
 An agent sandbox gets Remote Control only when you ask for it, one sandbox at
 a time: `sbx remote-control <name> --allow-agent`. The full sign-in can make
 API keys on your organization, and the agent in that sandbox can read it; the
-command warns each time. `sbx new` never does it for an agent sandbox. The
+command shows the risks each time, and you type the sandbox's name. `sbx new` never does it for an agent sandbox. The
 sessions of Remote Control talk to Anthropic with that sign-in; a `claude` in
 a terminal of the sandbox keeps the sidecar's proxy.
 
@@ -593,6 +607,8 @@ What the copy does not get:
 - **The claude.ai login.** Two copies of one login sign each other out, so
   the copy has none. Remote Control: `sbx remote-control app2 --allow-agent`.
 - **Previews and autostart.** `sbx publish` and `sbx autostart` for the copy.
+- **The Rex sessions.** The copy gets a Rex server of its own, with no
+  sessions. Add the copy in the Rex app, as for a new sandbox.
 
 A fork is for agent sandboxes. [architecture.md](architecture.md#sbx-fork)
 explains the steps.

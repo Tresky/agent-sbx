@@ -131,6 +131,12 @@ class ForkTest(ForkCase):
                        "test ! -e ~/.claude/.credentials.json"):
             self.assertIn(needle, cli.FORK_CLEAN)
 
+    def test_the_clean_script_gives_the_copy_its_own_rex(self):
+        # The copied state holds the original's server identity (host-id) and
+        # its sessions; the check at the end fails while it is there.
+        for needle in ('pkill -u "$(id -u)" -x rex', "rm -rf ~/.local/state/rex", "test ! -e ~/.local/state/rex"):
+            self.assertIn(needle, cli.FORK_CLEAN)
+
     def test_refusals_come_before_anything_is_made(self):
         pve = self.pve()
         pve.sidecars.return_value = {}

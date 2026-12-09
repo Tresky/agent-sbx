@@ -527,7 +527,11 @@ def _backend_job(ctx: Context, req, name: str, backend: str) -> dict:
     """`sbx herdr|rex <name>`, or with {"off": true} its --off: in or out of one app."""
     box = _box(ctx, name)
     off = bool(req.body.get("off"))
-    title = f"{'Take' if off else 'Add'} {box.hostname} {'out of' if off else 'to'} {backends_mod.TITLE[backend]}"
+    if backend == "rex":
+        # sbx adds no Rex host; the job checks the sandbox and prints the address (sbxlib/rex.py).
+        title = f"Take {box.hostname} out of Rex" if off else f"Get {box.hostname} ready for Rex"
+    else:
+        title = f"{'Take' if off else 'Add'} {box.hostname} {'out of' if off else 'to'} herdr"
     return _job(ctx.jobs.run_sbx([backend, box.hostname[4:]] + (["--off"] if off else []), title,
                                  f"sandbox:{box.hostname}"))
 
@@ -618,16 +622,21 @@ def _rc(ctx: Context, name: str) -> tuple[Sandbox, Vm, str, str]:
 
 def rc_status(ctx: Context, req, name: str) -> dict:
     box, vm, _, _ = _rc(ctx, name)
+    risks = remotecontrol.risks(box.profile)
     if box.status != "running":
-        return {"status": box.status, "signed_in": None, "mode": ctx.cfg().remote_control_mode}
+        return {"status": box.status, "signed_in": None, "mode": ctx.cfg().remote_control_mode, "risks": risks}
     return {"status": remotecontrol.status(vm), "signed_in": remotecontrol.logged_in(vm),
-            "mode": ctx.cfg().remote_control_mode}
+            "mode": ctx.cfg().remote_control_mode, "risks": risks}
 
 
 def rc_action(ctx: Context, req, name: str) -> dict:
     box, vm, directory, label = _rc(ctx, name)
     action = req.body.get("action")
     target = f"sandbox:{box.hostname}"
+    # The page shows the risks and asks for the sandbox's name first, as the
+    # CLI does; the API refuses a start without that answer.
+    if action in ("login", "enable") and req.body.get("confirmed") is not True:
+        raise bad("Remote Control starts only after you confirm its risks")
     if action == "login":
         # Step one of the sign-in: the URL to open. The code comes back in step two.
         if remotecontrol.logged_in(vm):
@@ -650,8 +659,15 @@ def rc_action(ctx: Context, req, name: str) -> dict:
         return _job(ctx.jobs.run_fn(lambda log: log(f"Remote Control server: {remotecontrol.enable(vm, directory, label, mode)}"),
                                     f"Start Remote Control in {box.hostname}", f"remote control: start ({mode})", target))
     if action == "off":
-        return _job(ctx.jobs.run_fn(lambda log: (remotecontrol.disable(vm), log("stopped and disabled; the sign-in stays")),
-                                    f"Stop Remote Control in {box.hostname}", "remote control: off", target))
+        def off(log):
+            if not remotecontrol.disable(vm):
+                raise VmError("sbx could not confirm that the claude.ai login left the sandbox; try again")
+            log("the server stopped, and the sandbox is signed out of claude.ai")
+            log("A snapshot taken after the sign-in still has a copy: revoke the login at claude.ai "
+                "(Settings, then the sessions)")
+
+        return _job(ctx.jobs.run_fn(off, f"Stop Remote Control in {box.hostname} and sign it out",
+                                    "remote control: off", target))
     raise bad("action must be login, code, enable or off")
 
 

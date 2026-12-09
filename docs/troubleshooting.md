@@ -59,9 +59,12 @@ The tables below list the problems that `sbx doctor` does not explain.
 | an agent sandbox cannot clone a private repository | the project has no git token, or the token misses a repository | `sbx git-token <project>`; it checks each repository |
 | `<input>: pass --with <input> or --without <input>` | an agent sandbox needs a decision for each input | `sbx inputs <project>` lists them; pass one option for each |
 | herdr hangs, or `could not add ... to herdr` | herdr waited for an answer | the sandbox works; run `sbx herdr <name>` again |
-| `sbx-<name> has no rex` | the sandbox's template has no `rex` component | add `"rex"` to `components` in the definition, `sbx template rebuild <template>`, then a new sandbox |
+| `the Rex install in sbx-<name> failed` | the sandbox's template is older than Rex in the core, and the install could not reach Rex's apt repository | the sandbox works; run `sbx rex <name>` again. `sbx template rebuild <template>` puts Rex in the template |
 | `Rex is not installed on this Mac` | sbx found no `rex` on the PATH and no `/Applications/Rex.app` | install the Rex app, or set `SBX_REX_COMMAND` to its CLI |
-| `could not add ... to Rex` | the Rex app or its home server did not answer | the sandbox works; run `sbx rex <name>` again |
+| the Rex app does not show a sandbox | the Rex app shows only the hosts that it added itself | in the app: Command Palette, "Add Remote Host…", `ssh://dev@sbx-<name>`. `sbx rex <name>` prints the address |
+| the Rex app does not keep the label `sbx-<name>`, or `rex hosts list` shows `sshsbx-<name>` | an entry from `rex hosts add` (an older sbx) holds the label | `rex hosts remove sbx-<name>`; the app then takes the label |
+| Rex: `Could not resolve hostname sbx-<name>.<domain>.<domain>` | the address in the Rex app has the full name; the SSH block adds the domain to each `sbx-*` name | use the short name: `ssh://dev@sbx-<name>` |
+| Rex connects to `https://sbx-<name>` and fails | the address in the Rex app has no `ssh://`, so the app tries a Rex server over HTTPS | use `ssh://dev@sbx-<name>` |
 | `Every agent sandbox needs a sidecar` | the `sidecar` template is not built | `sbx template rebuild sidecar` |
 | `git commit` says `Please tell me who you are` | the sandbox has no git author | see [the git author](usage.md#the-git-author) |
 | git `Authentication failed` in an agent sandbox, and an empty `~/.git-credentials` | a sidecar from before the proxy's 401 named Basic auth: git asked empty-handed twice and deleted the placeholder. Or the token misses the repository, or changed after `sbx new` | a new token: `sbx git-token <project> --push <name>`, no new sandbox needed. An old sidecar: `sbx template rebuild sidecar`, then make the sandbox again. The sidecar's log: `sbx ssh <name> --sidecar -- sudo journalctl -u sbx-sidecar` (look for `-> 401`) |
@@ -122,6 +125,8 @@ The tables below list the problems that `sbx doctor` does not explain.
 | a running session still uses the old token | a session reads the token when it starts | restart the session |
 | `this is an API key` | `sbx claude-token` takes the subscription token | run `claude setup-token`, and paste its token |
 | `sbx remote-control` says `is an agent sandbox` | an agent sandbox gets the full claude.ai login only on request | `sbx remote-control <name> --allow-agent`; the agent can then read the login |
+| `sbx remote-control` says `needs your confirmation in a terminal` | the command ran with no terminal, for example from a script or an agent; each start asks you to type the sandbox's name | run it in your own terminal |
+| Remote Control asks for a sign-in again after `--off` | `--off` signs the sandbox out of claude.ai, by design | `sbx remote-control <name>`, and sign in again |
 | `Remote Control is only available when using Claude via api.anthropic.com` | `claude remote-control` was started in a shell of an agent sandbox, where the proxy's `ANTHROPIC_BASE_URL` is set | use `sbx remote-control`, which clears it |
 | the Artifact tool says `Artifacts need a claude.ai login` and names `ANTHROPIC_AUTH_TOKEN` | in an agent sandbox, the proxy's variables take priority over a claude.ai login | in the sandbox, `sbx-share <file>`, and open the URL ([usage.md](usage.md#share-files)); do not unset the variables |
 | the Claude sessions did not come back after a host reboot | the sandbox is not marked | `sbx autostart <name>`; `sbx autostart <name> --status` shows what it would resume |

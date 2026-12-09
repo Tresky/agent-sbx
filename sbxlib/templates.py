@@ -64,7 +64,7 @@ class Definition:
     disk_gb: int = 60
     image_url: str = ""
     # A bare template skips the core (Docker, Node, Chrome, Claude Code, herdr,
-    # the mirror): the base packages, the user and the components only. The
+    # Rex, the mirror): the base packages, the user and the components only. The
     # sidecar template is bare.
     bare: bool = False
     settings: dict[str, dict[str, object]] = field(default_factory=dict)

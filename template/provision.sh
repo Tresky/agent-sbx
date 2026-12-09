@@ -30,7 +30,7 @@ trap 'code=$?; [[ $code -eq 0 || -e /var/lib/sbx/provision.ok || -e /var/lib/sbx
 # user and its components, and none of the core. The sidecar template is bare.
 BARE="${SBX_TEMPLATE_BARE:-0}"
 # The tools that the final check requires. A component adds its own.
-CHECK_TOOLS="node claude herdr agent-browser aws"
+CHECK_TOOLS="node claude herdr rex agent-browser aws"
 [[ "$BARE" == 1 ]] && CHECK_TOOLS=""
 
 step() { printf '\n\033[1m=== %s ===\033[0m\n' "$*"; }
@@ -219,6 +219,11 @@ as_user_retry 'curl -fsSL --retry 5 --retry-delay 5 https://claude.ai/install.sh
 # `herdr --remote <ssh-alias>` on the Mac prefers a herdr already on the
 # remote PATH and starts the server side itself; no service is needed.
 as_user_retry 'curl -fsSL --retry 5 --retry-delay 5 https://herdr.dev/install.sh | sh'
+
+step "rex"
+# The server side of the Rex app, as herdr's is of herdr. The script is shared
+# with `sbx rex`, which installs Rex in a sandbox from an older template.
+sh "$FILES/install-rex.sh"
 
 step "aws cli"
 # The zip from AWS: the packages of the distributions are older. --update lets a

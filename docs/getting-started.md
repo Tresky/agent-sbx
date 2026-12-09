@@ -129,8 +129,10 @@ sbx remote-control myapp --allow-agent
 **Read this first.** Remote Control needs a full claude.ai sign-in. In an
 agent sandbox it lives in the VM, where the agent can read it, and it can
 make API keys on your organization. `--allow-agent` is your decision to
-accept that, for this sandbox only; the command warns each time.
-[security.md](security.md) has the details.
+accept that, for this sandbox only. The command then shows the risks, and
+you type the sandbox's name to confirm, each time.
+[security.md](security.md) has the details. `sbx remote-control myapp --off`
+signs the sandbox out again.
 
 The command prints a sign-in link. Open it, click **Authorize**, and paste
 the code that the page shows. The server then runs as a service in

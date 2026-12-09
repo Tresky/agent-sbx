@@ -873,8 +873,8 @@ async function pageSandbox(main, [name, tab]) {
       running && { label: "Stop (pull the power)", icon: "power", run: powerAction(b, "stop", reload) },
       d.herdr && { label: "Add to the herdr sidebar", run: () => startJob(POST(`/api/sandboxes/${b.name}/herdr`)) },
       d.herdr && { label: "A herdr window on it (Terminal)", icon: "terminal", run: () => inTerminal(["herdr", b.name, "--attach"]) },
-      d.rex && running && { label: "Add to the Rex hosts", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`)) },
-      d.rex && { label: "Take it out of the Rex hosts", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`, { off: true })) },
+      d.rex && running && { label: "Get it ready for Rex (shows the address to add)", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`)) },
+      d.rex && { label: "Remove its entry from the Rex hosts", run: () => startJob(POST(`/api/sandboxes/${b.name}/rex`, { off: true })) },
       (d.herdr || d.rex) && b.project && { label: "Build the panes again (herdr, Rex)", run: () => startJob(POST(`/api/sandboxes/${b.name}/layout`, { replace: true })) },
       { label: "Change the expiry…", run: () => expiryDialog(b, reload) },
       d.gpu_mapping && { label: "Give it the GPU", run: () => startJob(POST(`/api/sandboxes/${b.name}/gpu`, { action: "attach" }), { onDone: reload }) },
@@ -1087,6 +1087,18 @@ async function sbRemote(el, b) {
   const mode = h("select", {}, modes.map((m) => h("option", { value: m, selected: m === (st.mode || "acceptEdits") }, m)));
   const body = h("div", { class: "stack" });
   const reload = () => { clear(el); sbRemote(el, b); };
+  // The risks of the full login, and the sandbox's name typed back: before
+  // each sign-in and each start, as the CLI asks. The API refuses a start
+  // without `confirmed`.
+  const confirmRisks = () => confirmDialog({
+    title: st.signed_in ? `Start Remote Control in ${b.name}?` : `Put a claude.ai login in ${b.name}?`,
+    text: h("div", { class: "stack" },
+      h("div", {}, st.signed_in ? "The sandbox has a full claude.ai login, and Remote Control lets your claude.ai account drive it."
+        : "Remote Control puts a full claude.ai login in the sandbox."),
+      h("ul", {}, (st.risks || []).map((r) => h("li", {}, r))),
+      h("div", {}, "To remove the login: Stop and sign out, then revoke it at claude.ai (Settings, then the sessions).")),
+    action: "Continue", danger: true, typed: b.name,
+  });
   add(clear(el), card("Claude Code Remote Control", body), h("div", { class: "small muted mt" },
     "Remote Control lets claude.ai/code and the Claude app drive this sandbox. It needs a full claude.ai sign-in in the sandbox, so it exists for personal sandboxes only."));
   add(body, kv([
@@ -1096,9 +1108,11 @@ async function sbRemote(el, b) {
   ]));
   if (st.signed_in) {
     add(body, h("div", { class: "row" },
-      btn(/^active/.test(st.status) ? "Restart the server" : "Start the server", () =>
-        startJob(POST(`/api/sandboxes/${b.name}/remote-control`, { action: "enable", mode: mode.value }), { onDone: reload }), { class: "primary", icon: "play" }),
-      btn("Stop the server", () => startJob(POST(`/api/sandboxes/${b.name}/remote-control`, { action: "off" }), { onDone: reload }), { icon: "power" }),
+      btn(/^active/.test(st.status) ? "Restart the server" : "Start the server", async () => {
+        if (!(await confirmRisks())) return;
+        startJob(POST(`/api/sandboxes/${b.name}/remote-control`, { action: "enable", mode: mode.value, confirmed: true }), { onDone: reload });
+      }, { class: "primary", icon: "play" }),
+      btn("Stop and sign out", () => startJob(POST(`/api/sandboxes/${b.name}/remote-control`, { action: "off" }), { onDone: reload }), { icon: "power" }),
       h("a", { class: "btn", href: `#/sandboxes/${b.name}/logs`, onclick: () => { logState.which = "remote-control"; } }, "Its log")));
     return;
   }
@@ -1106,9 +1120,10 @@ async function sbRemote(el, b) {
   add(body, step);
   add(step, h("div", {}, "Sign the sandbox in: one click in the browser, and one code to paste here."),
     h("div", { class: "row" }, btn("Start the sign-in", async (e) => {
+      if (!(await confirmRisks())) return;
       e.target.disabled = true;
       try {
-        const r = await POST(`/api/sandboxes/${b.name}/remote-control`, { action: "login" });
+        const r = await POST(`/api/sandboxes/${b.name}/remote-control`, { action: "login", confirmed: true });
         if (r.signed_in) { reload(); return; }
         const code = h("input", { type: "password", placeholder: "the code the page shows", autocomplete: "off" });
         add(clear(step), 
@@ -1326,7 +1341,7 @@ async function pageNew(main, _, query) {
       h("label", { class: "field" }, h("span", {}, "Expires after (days)"), ttl),
       h("div", { class: "wide row", style: "gap:20px" },
         h("label", { class: "check" }, herdr, "Add to the herdr sidebar"),
-        ov.rex || backends.includes("rex") ? h("label", { class: "check" }, rex, "Add to the Rex hosts") : null,
+        ov.rex || backends.includes("rex") ? h("label", { class: "check" }, rex, "Get it ready for Rex (you add it in the Rex app)") : null,
         h("label", { class: "check" }, claude, "Sign Claude Code in with the Claude token"),
         cfg.gpu_mapping ? h("label", { class: "check" }, gpu, "Give it the host GPU") : null),
       rcRow)),
@@ -1589,7 +1604,7 @@ async function pageProject(main, [name]) {
       ["Recipe", p.manifest ? h("span", { class: "mono small" }, p.manifest.setup) : h("span", { class: "dim" }, "no .sandbox/sandbox.toml")],
       ["Env file", p.manifest ? h("span", { class: "mono small" }, p.manifest.env_file) : "–"],
       ["Template", p.manifest && p.manifest.template ? h("a", { href: `#/templates/${p.manifest.template}` }, p.manifest.template) : "the default"],
-      ["herdr panes", p.layout ? pill(".sandbox/herdr.toml", "ok") : "–"],
+      ["Panes (herdr, Rex)", p.layout ? pill(".sandbox/herdr.toml", "ok") : "–"],
     ])),
     card("Git access for an agent sandbox", h("div", { class: "stack" },
       kv([["Token", p.git.token ? pill("in the keychain", "ok") : pill("none", "warn")],

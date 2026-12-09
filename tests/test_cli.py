@@ -1,5 +1,6 @@
 """`sbx new` end to end against a fake process runner: which commands run, in
 which order, and what never appears on a command line."""
+import contextlib
 import datetime as dt
 import io
 import os
@@ -98,7 +99,8 @@ class NewTest(unittest.TestCase):
         self.more_resources = []  # more built templates, for the template choice
         self.keychain = {}  # service -> value, for what a test stores
         self.clone_fails = set()  # the repositories whose clone fails in the VM
-        self.no_rex = False  # True: the sandbox has no rex binary (a template without the component)
+        self.no_rex = False  # True: the sandbox has no rex binary (a template from before Rex was in the core)
+        self.rex_install_ok = True  # False: sbx's install of Rex in the sandbox fails
         self.patches = [mock.patch.dict(os.environ, {"SBX_CONFIG_DIR": str(home)}),
                         mock.patch("sbxlib.cli.resolves", return_value=True),
                         mock.patch("sbxlib.cli.dns_has", return_value=True),
@@ -129,6 +131,12 @@ class NewTest(unittest.TestCase):
                 return Result(128, "", "fatal: unable to access: The requested URL returned error: 403")
             if args[0] == "ssh" and "command -v rex" in args[-1] and self.no_rex:
                 return Result(1)
+            if args[0] == "ssh" and data and b"pkgs.superlogical.com/rex/install.sh" in data:
+                # template/files/install-rex.sh, sent to a sandbox without Rex.
+                if not self.rex_install_ok:
+                    return Result(1, "", "E: the server cannot be reached\n")
+                self.no_rex = False
+                return Result(0)
             if args[0] == "ssh" and "-T" in args:  # the GitHub probe with the agent alone
                 return Result(1, "", "Hi me! You've successfully authenticated, but GitHub does not provide shell access.")
             if args[0] == "ssh-add":
@@ -614,40 +622,66 @@ class NewTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse([e for e in events if e[0] == "cmd" and e[1].startswith("herdr machine add")])
 
-    def test_new_joins_the_backends_it_is_given(self):
-        def joined(events):
-            return [e[1] for e in events if e[0] == "cmd" and e[1].startswith(("herdr machine add", "rex hosts add"))]
+    def joined(self, name, *argv):
+        """(exit code, the apps the sandbox joined). herdr: sbx adds the machine.
+        Rex: sbx adds no host (the Rex app would not show it); it prints the
+        address to add in the app."""
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code, events, _ = self.run_new(name, *argv)
+        self.last_out, self.last_events = out.getvalue(), events
+        cmds = [e[1] for e in events if e[0] == "cmd"]
+        self.assertFalse([c for c in cmds if c.startswith("rex hosts add")], "sbx adds no Rex host")
+        return code, ((["herdr"] if f"herdr machine add sbx-{name} --label sbx-{name}" in cmds else [])
+                      + (["rex"] if f"Add Remote Host…\" and type ssh://dev@sbx-{name}" in out.getvalue() else []))
 
-        herdr, rex = "herdr machine add sbx-{0} --label sbx-{0}", "rex hosts add sbx-{0} ssh://sbx-{0}"
+    def test_new_joins_the_backends_it_is_given(self):
         with mock.patch("sbxlib.rex.command", return_value="rex"):
-            for name, argv, want in (("b1", [], [herdr]),                 # the default: herdr alone
-                                     ("b2", ["--backend", "rex"], [rex]),
-                                     ("b3", ["--backend", "herdr,rex"], [herdr, rex]),
-                                     ("b4", ["--backend", "rex", "--backend", "herdr"], [herdr, rex]),
+            for name, argv, want in (("b1", [], ["herdr"]),                 # the default: herdr alone
+                                     ("b2", ["--backend", "rex"], ["rex"]),
+                                     ("b3", ["--backend", "herdr,rex"], ["herdr", "rex"]),
+                                     ("b4", ["--backend", "rex", "--backend", "herdr"], ["herdr", "rex"]),
                                      ("b5", ["--backend", "none"], [])):
                 with self.subTest(argv=argv):
-                    code, events, _ = self.run_new(name, *argv)
-                    self.assertEqual((code, joined(events)), (0, [w.format(name) for w in want]))
+                    self.assertEqual(self.joined(name, *argv), (0, want))
             Path(os.environ["SBX_CONFIG_DIR"], "config.toml").write_text('backends = ["herdr", "rex"]\n')
-            for name, argv, want in (("b6", [], [herdr, rex]),             # config.toml's set
-                                     ("b7", ["--no-herdr"], [rex]),
-                                     ("b8", ["--backend", "herdr"], [herdr])):
+            for name, argv, want in (("b6", [], ["herdr", "rex"]),             # config.toml's set
+                                     ("b7", ["--no-herdr"], ["rex"]),
+                                     ("b8", ["--backend", "herdr"], ["herdr"])):
                 with self.subTest(config="both", argv=argv):
-                    code, events, _ = self.run_new(name, *argv)
-                    self.assertEqual((code, joined(events)), (0, [w.format(name) for w in want]))
+                    self.assertEqual(self.joined(name, *argv), (0, want))
 
     def test_an_unknown_backend_makes_no_vm(self):
         code, events, _ = self.run_new("b9", "--backend", "tmux")
         self.assertEqual(code, 1)
         self.assertFalse([e for e in events if e[0] == "api"])
 
-    def test_a_sandbox_without_rex_is_not_put_in_rex(self):
+    def test_the_summary_has_a_line_for_each_app_asked_for(self):
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            self.assertEqual(self.joined("b11", "--backend", "herdr,rex"), (0, ["herdr", "rex"]))
+        self.assertIn("  herdr  in your herdr sidebar", self.last_out)
+        self.assertIn("  rex    ssh://dev@sbx-b11   (add it once in the Rex app", self.last_out)
+
+    def test_a_sandbox_without_rex_gets_it_before_the_clean_snapshot(self):
+        # A template from before Rex was in the core: sbx installs it with the
+        # core's own script, so a rollback to 'clean' keeps it.
         self.no_rex = True
         with mock.patch("sbxlib.rex.command", return_value="rex"):
-            code, events, _ = self.run_new("b10", "--backend", "herdr,rex")
-        self.assertEqual(code, 0, "the sandbox is complete; Rex is a convenience")
-        self.assertFalse([e for e in events if e[0] == "cmd" and e[1].startswith("rex hosts add")])
-        self.assertTrue([e for e in events if e[0] == "cmd" and e[1].startswith("herdr machine add")])
+            self.assertEqual(self.joined("b10", "--backend", "herdr,rex"), (0, ["herdr", "rex"]))
+        events = self.last_events
+        install = [i for i, e in enumerate(events) if e[0] == "cmd" and 'sudo sh "$t"' in e[1]]
+        snapshot = next(i for i, e in enumerate(events) if e[0] == "api" and e[2].endswith("/qemu/9101/snapshot"))
+        self.assertEqual(len(install), 1, "installed once, not again when it joins")
+        self.assertLess(install[0], snapshot)
+
+    def test_a_failed_rex_install_leaves_the_sandbox_up_without_rex(self):
+        self.no_rex, self.rex_install_ok = True, False
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            self.assertEqual(self.joined("b12", "--backend", "herdr,rex"), (0, ["herdr"]),
+                             "the sandbox is complete; Rex is a convenience")
+        self.assertIn("  rex    not set up: see the warning above. Later: sbx rex b12", self.last_out)
+        self.assertEqual(len([e for e in self.last_events if e[0] == "cmd" and 'sudo sh "$t"' in e[1]]), 1,
+                         "one try, not a second one when it would join")
 
     def test_rm_takes_the_sandbox_out_of_both_apps(self):
         events = []
@@ -658,32 +692,66 @@ class NewTest(unittest.TestCase):
             if args[:3] == ["herdr", "machine", "list"]:
                 return '[{"id": "abc123", "label": "sbx-old", "target": "sbx-old"}]'
             if args[:3] == ["rex", "hosts", "list"]:
-                return '{"hosts": [{"host": {"label": "sbx-old"}}, {"host": {"label": "other"}}]}'
+                # The app chose the label; the address names the sandbox.
+                return ('{"hosts": [{"host": {"label": "sshsbx-old", "endpoints": ["ssh://dev@sbx-old"]}},'
+                        ' {"host": {"label": "other", "endpoints": ["ssh://dev@other"]}}]}')
             return ""
         with mock.patch("sbxlib.rex.command", return_value="rex"):
             self.assertEqual(cli.main(["rm", "old", "-y"], runner=Runner(responder=responder), api=api), 0)
         self.assertIn(("cmd", "herdr machine remove abc123"), events)
-        self.assertIn(("cmd", "rex hosts remove sbx-old"), events)
+        self.assertIn(("cmd", "rex hosts remove sshsbx-old"), events)
         self.assertNotIn(("cmd", "rex hosts remove other"), events)
 
-    def test_the_rex_command_adds_and_takes_out(self):
+    def test_the_rex_command_names_the_address_and_adds_no_host(self):
         events, hosts = [], []
         api = FakeApi(events, existing=["sbx-old"])
 
         def responder(args, data):
             events.append(("cmd", " ".join(args)))
             if args[:3] == ["rex", "hosts", "list"]:
-                return '{"hosts": [%s]}' % ",".join('{"host": {"label": "%s"}}' % h for h in hosts)
-            if args[:3] == ["rex", "hosts", "add"]:
-                hosts.append(args[3])
+                return '{"hosts": [%s]}' % ",".join(
+                    '{"host": {"label": "%s", "endpoints": ["ssh://dev@sbx-old"]}}' % h for h in hosts)
+            return ""
+
+        def sbx_rex(*argv):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(cli.main(["rex", "old", *argv], runner=run, api=api), 0)
+            return out.getvalue()
+        with mock.patch("sbxlib.rex.command", return_value="rex"), mock.patch("sbxlib.cli._need_ssh_include"):
+            run = Runner(responder=responder)
+            self.assertIn('"Add Remote Host…" and type ssh://dev@sbx-old', sbx_rex())
+            hosts.append("sbx-old")          # you add it in the app
+            self.assertIn("in your Rex hosts as sbx-old", sbx_rex())
+            self.assertIn("left your Rex hosts", sbx_rex("--off"))
+        self.assertEqual([e[1] for e in events if e[0] == "cmd" and e[1].startswith(("rex hosts add", "rex hosts remove"))],
+                         ["rex hosts remove sbx-old"], "sbx adds none, and --off removes the app's entry")
+
+    def test_the_rex_command_installs_rex_where_it_is_missing(self):
+        state = {"has_rex": False, "install_ok": True, "installs": 0}
+        api = FakeApi([], existing=["sbx-old"])
+
+        def responder(args, data):
+            if args[0] == "ssh" and "command -v rex" in args[-1]:
+                return Result(0 if state["has_rex"] else 1)
+            if args[0] == "ssh" and data and b"pkgs.superlogical.com/rex/install.sh" in data:
+                state["installs"] += 1
+                if not state["install_ok"]:
+                    return Result(1, "", "E: the server cannot be reached\n")
+                state["has_rex"] = True
             return ""
         with mock.patch("sbxlib.rex.command", return_value="rex"), mock.patch("sbxlib.cli._need_ssh_include"):
             run = Runner(responder=responder)
-            self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
-            self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
-            self.assertEqual(cli.main(["rex", "old", "--off"], runner=run, api=api), 0)
-        self.assertEqual([e[1] for e in events if e[0] == "cmd" and e[1].startswith(("rex hosts add", "rex hosts remove"))],
-                         ["rex hosts add sbx-old ssh://sbx-old", "rex hosts remove sbx-old"], "added once, then out")
+            state["install_ok"] = False
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 1)
+            self.assertIn("the Rex install in sbx-old failed: E: the server cannot be reached", err.getvalue())
+            state["install_ok"] = True
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
+                self.assertEqual(cli.main(["rex", "old"], runner=run, api=api), 0)
+        self.assertEqual(state["installs"], 2, "a failed try, then one install; none once Rex is there")
 
     def test_a_herdr_timeout_does_not_fail_the_sandbox(self):
         from sbxlib.run import CommandError

@@ -40,7 +40,7 @@ path, a git URL, or a name that `sbx projects` lists.
 | `sbx rm <name> [-y]` | destroys the sandbox, its sidecar and their snapshots, and withdraws its previews |
 | `sbx gc [-y]` | destroys each expired sandbox, each sidecar whose sandbox is gone, and each preview tunnel whose sandbox is gone, after a confirmation |
 | `sbx herdr <name> [--attach\|--off]` | adds the sandbox to the herdr sidebar. `--attach` opens one full herdr window on it. `--off` takes it out of the sidebar. |
-| `sbx rex <name> [--off]` | adds the sandbox to your Rex hosts, as `sbx-<name>` at `ssh://sbx-<name>`. The sandbox must run, and its template needs the `rex` component. `--off` takes it out. |
+| `sbx rex <name> [--off]` | gets the sandbox ready for Rex, and prints its address, `ssh://<vm_user>@sbx-<name>`, to add in the Rex app ("Add Remote Host…"). A sandbox from a template that was built before Rex joined the core gets Rex installed (`template/files/install-rex.sh`). sbx adds no host itself: the Rex app does not show a host that it did not add. The sandbox must run. `--off` removes the sandbox's entry from your Rex hosts. |
 | `sbx layout <name> [--replace] [--no-run] [--backend NAMES]` | builds the project's `.sandbox/herdr.toml` panes: a tab in herdr, a session of the same name in Rex. The default is each app that has the sandbox; `--backend` names the apps. `--replace` closes the tab or kills the session of the same name first. `--no-run` types each command and does not start it. |
 | `sbx gpu status` | which sandbox holds the GPU |
 | `sbx gpu attach <name>` | moves the GPU to the sandbox, and restarts it |
@@ -89,7 +89,7 @@ Options of `sbx new`:
 | `sbx claude-token --push [name ...]` | writes the stored token into running sandboxes, and into the named ones (for an agent sandbox with the proxy: into its sidecar) |
 | `sbx claude-token --status` | shows whether a token is stored, and when it expires |
 | `sbx claude-token --remove` | forgets the token, and deletes it from each sandbox and sidecar |
-| `sbx remote-control <name> [--mode M] [--status] [--off] [--allow-agent]` | signs a personal sandbox in to claude.ai and runs its Remote Control server. `--allow-agent` does it in an agent sandbox too; see [security.md](security.md). |
+| `sbx remote-control <name> [--mode M] [--status] [--off] [--allow-agent]` | signs a personal sandbox in to claude.ai and runs its Remote Control server. Before each start it shows the risks of the full login, and you type the sandbox's name to confirm; no option skips this, so it needs a terminal. `--allow-agent` does it in an agent sandbox too; see [security.md](security.md). `--off` stops the server and signs the sandbox out of claude.ai. |
 | `sbx cloudflare-setup --account-id ID --zone DOMAIN --email ADDRESS [--email ...] [--session HOURS] [--token-env VAR] [--stdin] [--access-only] [--dry-run]` | makes a Cloudflare account ready for `sbx publish`: checks the token, the domain and Zero Trust, adds the One-time PIN login, makes the policy `sbx: me` and the wildcard Access application, stores the token and writes the settings. Idempotent. The token comes from `$CLOUDFLARE_API_TOKEN` (or `--token-env`), `--stdin`, or a prompt. `--access-only`: the policy only, no token stored. |
 | `sbx cloudflare-setup --token-guide` | how to make the API token: the one for sbx, and one for access control only |
 | `sbx cloudflare-token [--stdin] [--remove]` | stores the Cloudflare API token that `sbx publish` uses, and sets `cloudflare_token_command` |
@@ -238,7 +238,6 @@ component as `SBX_RUBY_VERSIONS`.
 | `[postgres]` | `version`, `postgis` | `18`, `true` | the PostgreSQL major version from apt.postgresql.org, and whether PostGIS 3 comes with it |
 | `[mise]` | `tools` | `[]` | what `mise use --global` installs in the template, such as `["python@3.13", "node@24"]` |
 | `[odin]` | `version`, `wgpu_version`, `premake_version` | see `template/components/odin.sh` | the Odin, wgpu-native and premake releases |
-| `[rex]` | `channel` | `stable` | the Rex release channel: `stable`, `preview` or `snapshot` |
 
 `rails`, `gis`, `media` and `sidecar` take no settings. `ruby` needs `mise` before it in the list, and `rails` needs `ruby`.
 

@@ -17,10 +17,11 @@ from .test_layout import MYAPP
 
 
 class FakeHostsCli:
-    """`rex hosts ...` on the Mac."""
+    """`rex hosts ...` on the Mac. A host is a label (at ssh://dev@<label>), or
+    (label, address) for a label that the Rex app chose. sbx never adds one."""
 
-    def __init__(self, labels=()):
-        self.labels = list(labels)
+    def __init__(self, hosts=()):
+        self.hosts = [h if isinstance(h, tuple) else (h, f"ssh://dev@{h}") for h in hosts]
         self.calls = []
 
     def run(self, argv, *, input=None, check=True, capture=True, timeout=None):
@@ -28,16 +29,13 @@ class FakeHostsCli:
         args = argv[1:]
         self.calls.append(args)
         if args[:3] == ["hosts", "list", "--json"]:
-            hosts = [{"host": {"id": f"host:{n}", "label": n, "endpoints": [f"ssh://{n}"]}, "from": "home"}
-                     for n in self.labels]
+            hosts = [{"host": {"id": f"host:{n}", "label": n, "endpoints": [e]}, "from": "home"}
+                     for n, e in self.hosts]
             return Result(0, json.dumps({"home": {"label": ""}, "hosts": hosts, "warnings": []}), "")
-        if args[:2] == ["hosts", "add"]:
-            self.labels.append(args[2])
-            return Result(0, f"Added {args[2]}.\n", "")
         if args[:2] == ["hosts", "remove"]:
-            if args[2] not in self.labels:
+            if args[2] not in [n for n, _ in self.hosts]:
                 return Result(1, "", f'Error: no host has that label: "{args[2]}"\n')
-            self.labels.remove(args[2])
+            self.hosts = [h for h in self.hosts if h[0] != args[2]]
             return Result(0, f"Removed {args[2]}.\n", "")
         raise AssertionError(f"unexpected rex call {args}")
 
@@ -48,25 +46,31 @@ class Hosts(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_add_once_then_present(self):
-        fake = FakeHostsCli()
-        self.assertEqual(rex.add(fake, "sbx-a"), "added")
-        self.assertIn(["hosts", "add", "sbx-a", "ssh://sbx-a"], fake.calls)
-        self.assertEqual(rex.add(fake, "sbx-a"), "present")
-        self.assertEqual(len([c for c in fake.calls if c[:2] == ["hosts", "add"]]), 1)
+    def test_find_by_the_label_or_by_the_address(self):
+        # The app took "sshsbx-a" because the name was in use; the address still names sbx-a.
+        fake = FakeHostsCli([("sshsbx-a", "ssh://dev@sbx-a"), "sbx-b", ("c", "ssh://dev@sbx-c.example:22"),
+                             ("d", "https://sbx-d")])
+        self.assertEqual(rex.find(fake, "sbx-a")["label"], "sshsbx-a")
+        self.assertEqual(rex.find(fake, "sbx-b")["label"], "sbx-b")
+        for other in ("sbx-c", "sbx-d", "sbx-e"):
+            self.assertIsNone(rex.find(fake, other), other)
 
-    def test_remove_only_what_is_there(self):
-        fake = FakeHostsCli(["sbx-a"])
+    def test_remove_takes_the_label_the_app_chose_and_only_what_is_there(self):
+        fake = FakeHostsCli([("sshsbx-a", "ssh://dev@sbx-a")])
         self.assertTrue(rex.remove(fake, "sbx-a"))
         self.assertFalse(rex.remove(fake, "sbx-a"))
-        self.assertEqual([c for c in fake.calls if c[:2] == ["hosts", "remove"]], [["hosts", "remove", "sbx-a"]])
+        self.assertEqual([c for c in fake.calls if c[:2] == ["hosts", "remove"]], [["hosts", "remove", "sshsbx-a"]])
 
-    def test_a_failure_is_text_not_an_exception(self):
+    def test_a_failure_is_no_host(self):
         class Broken:
             def run(self, argv, **kw):
-                return Result(4, "", "Error: the server cannot be reached\n") if "add" in argv \
-                    else Result(0, '{"hosts": []}', "")
-        self.assertEqual(rex.add(Broken(), "sbx-a"), "Error: the server cannot be reached")
+                return Result(4, "", "Error: the server cannot be reached\n")
+        self.assertIsNone(rex.find(Broken(), "sbx-a"))
+        self.assertFalse(rex.remove(Broken(), "sbx-a"))
+
+    def test_the_address_names_the_user(self):
+        self.assertEqual(rex.endpoint("sbx-a", "dev"), "ssh://dev@sbx-a")
+        self.assertIn("Add Remote Host", rex.how_to_add("sbx-a", "dev"))
 
 
 class Command(unittest.TestCase):
@@ -122,7 +126,7 @@ class Choice(unittest.TestCase):
 
 
 class FakeRex:
-    """`rex -S sbx-x --timeout 60s ...` against the sandbox's Rex server.
+    """`rex -S ssh://dev@sbx-x --timeout 60s ...` against the sandbox's Rex server.
     Blocks get ids in order; each split records the rects, in fractions."""
 
     def __init__(self, sessions=()):
@@ -132,7 +136,7 @@ class FakeRex:
         self.rects = {}
 
     def run(self, argv, *, input=None, check=True, capture=True, timeout=None):
-        assert argv[:5] == ["rex", "-S", "sbx-x", "--timeout", "60s"], argv
+        assert argv[:5] == ["rex", "-S", "ssh://dev@sbx-x", "--timeout", "60s"], argv
         args = argv[5:]
         self.calls.append((args, (input or b"").decode()))
         return Result(0, self.answer(args), "")
@@ -183,7 +187,14 @@ class RexLayout(unittest.TestCase):
         self.addCleanup(patch.stop)
 
     def driver(self, fake):
-        return layout.Rex(fake, "rex", "sbx-x")
+        # As sbx makes it: the address, so the build needs no host entry in the app.
+        from sbxlib import cli
+        from sbxlib.config import Config
+        from sbxlib.vm import Vm
+        with mock.patch("sbxlib.rex.command", return_value="rex"):
+            h = cli._layout_driver(fake, Vm(Config(), fake, "sbx-x"), "sbx-x", "rex")
+        self.assertEqual((h.command, h.server), ("rex", "ssh://dev@sbx-x"))
+        return h
 
     def test_grid_ratios_cwds_and_check(self):
         fake = FakeRex()

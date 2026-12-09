@@ -128,8 +128,8 @@ a PDF, a report, a build output):
 
 ## Tools
 
-- Docker with compose, Caddy, Node through nvm, Claude Code, herdr, the AWS
-  CLI and oh-my-zsh. `/etc/sbx/template` lists the other components (Ruby,
+- Docker with compose, Caddy, Node through nvm, Claude Code, herdr, Rex, the
+  AWS CLI and oh-my-zsh. `/etc/sbx/template` lists the other components (Ruby,
   Go, Rust, Python, and so on). A project's `mise.toml`, `.tool-versions` or
   `.ruby-version` picks its versions when the template has mise.
 - `agent-browser` drives a headless Chrome. Use it to test a web page:

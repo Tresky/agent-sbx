@@ -237,7 +237,8 @@ class Herdr:
 
 
 class Rex:
-    """`rex -S <host label>` on the Mac: the sandbox's own Rex server, over SSH.
+    """`rex -S ssh://dev@sbx-<name>` on the Mac: the sandbox's own Rex server,
+    over SSH, by its address, so no host entry is needed.
     The layout is a session of its own, named after the tab, with one window
     of that name; --replace kills that session first. Rex has a tab of a
     session ("window") too, but a session of its own gives --replace one

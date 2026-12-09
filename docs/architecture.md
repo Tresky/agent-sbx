@@ -671,12 +671,23 @@ removes the machine. herdr starts its server side itself; the template holds
 the binary.
 
 Rex keeps "hosts" in your home server, so the Mac app and the phone app see
-the same list. `sbx new` runs `rex hosts add sbx-<name> ssh://sbx-<name>`, and
-`sbx rm` runs `rex hosts remove`. The CLI is inside the app bundle
-(`sbxlib/rex.py` finds it). Over SSH, Rex starts the sandbox's own server on
-the first connection; the `rex` component installs the package and starts
-nothing. So no two clones of a template share a server identity. Before it
-adds a host, sbx checks for `rex` in the sandbox.
+the same list. sbx adds no host. The Mac app (Rex 1.0) shows only the hosts
+that it added itself: a host from `rex hosts add` stays out of sight, and its
+label blocks the app's own entry with the same name. So `sbx new` and `sbx rex`
+check for `rex` in the sandbox and print its address, `ssh://dev@sbx-<name>`,
+and you add it once in the app. The app copies the entry to the hosts list,
+with a label that it chooses. sbx finds the entry by the label or by the
+address, and `sbx rm` runs `rex hosts remove` with that label. The address
+names the user, because the app wants one in each `ssh://` address.
+
+The CLI is inside the app bundle (`sbxlib/rex.py` finds it). Over SSH, Rex
+starts the sandbox's own server on the first connection. The template core
+installs the package with `template/files/install-rex.sh` and starts nothing.
+So no two clones of a template share a server identity. In a sandbox from an
+older template, sbx sends the same script over SSH and runs it as root:
+`sbx rex` does, and `sbx new --backend rex` does before the 'clean' snapshot.
+The pane layout reaches that server by the address
+(`rex -S ssh://dev@sbx-<name>`), so it needs no entry in the app.
 
 `sbxlib/layout.py` builds `.sandbox/herdr.toml` with no window open. One
 build drives two drivers:
@@ -769,6 +780,12 @@ needs no inbound port. The CLI first writes the answers to two one-time
 dialogs into `~/.claude.json`: the workspace trust and the Remote Control
 consent. A full login carries `org:create_api_key` among its scopes, which is
 why an agent sandbox gets one only through `sbx remote-control --allow-agent`.
+Before each start, the CLI and the portal show `remotecontrol.risks()`, and
+the user types the sandbox's name. No option skips the question, so a script
+or an agent cannot start Remote Control; the portal's API refuses a start
+without `confirmed`. `--off` stops the server, runs `claude auth logout`
+without the proxy's variables, deletes `~/.claude/.credentials.json` if it
+stays, and reports failure unless the file is gone.
 
 **Resume after a reboot** (`sbx autostart`, `sbxlib/sessions.py`). Claude Code
 writes `~/.claude/sessions/<pid>.json` for each running process: the session
@@ -835,8 +852,10 @@ command to exactly those three calls on the original.
   sidecar starts in quarantine (`SBX_SIDECAR_QUARANTINE=1`: a drop of
   everything from the sandbox, while port 22 still comes in by DNAT). Over
   SSH, sbx disables Remote Control, the resume and the tracker, stops every
-  `claude`, deletes `~/.claude/.credentials.json` and the session list, and
-  makes a new machine id. Then it writes the new placeholder into the Claude
+  `claude`, deletes `~/.claude/.credentials.json` and the session list,
+  stops Rex and deletes `~/.local/state/rex` (its `host-id` is the original's
+  server identity, and its sessions would come back), and makes a new
+  machine id. Then it writes the new placeholder into the Claude
   and git settings and lifts the quarantine.
 - **cloud-init does the rest.** The new name gives the clone a new
   cloud-init instance, which sets the hostname and makes new SSH host keys.
@@ -945,7 +964,8 @@ has unless its definition is `bare`:
   distribution), Caddy, and the Docker images of `[docker] images`;
 - Node through nvm, with yarn and pnpm, at the versions of `[node] versions`;
 - Chrome through `agent-browser`, with Playwright's system libraries;
-- Claude Code and herdr;
+- Claude Code, herdr and Rex (`template/files/install-rex.sh`; no Rex server
+  runs in the template);
 - oh-my-zsh, as a plain clone in `~/.oh-my-zsh`;
 - `sbx-mirror`, the DHCP-hostname unit, `sbx-recipe-run`, and a `~/.zshenv`
   that loads `nvm` and the PATH for every shell, including the
@@ -1136,7 +1156,9 @@ dependencies):
 - `sbx autostart`: the tracker's liveness rule, the resumer's commands, and
   that turning it on makes no power, rollback or delete call
   (`tests/test_sessions.py`);
-- Remote Control, `--allow-agent` included (`tests/test_remotecontrol.py`);
+- Remote Control, `--allow-agent` included, the question before each start,
+  and the sign-out of `--off` (`tests/test_remotecontrol.py`; the portal's
+  side in `tests/test_portal.py`);
   the secret store (`tests/test_secretstore.py`).
 
 **Behaviour tests** (Docker):

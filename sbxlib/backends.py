@@ -3,7 +3,9 @@ and Rex (its hosts). A sandbox may be in both at once.
 
 `backends` in config.toml names the default set. `--backend` on `sbx new` and
 `sbx fork` overrides it for one sandbox; `sbx herdr` and `sbx rex` add one
-later, and `--off` takes it out. Each app's own list is the record of which
+later, and `--off` takes it out. sbx adds the herdr machine itself. For Rex it
+checks the sandbox and prints the address, and you add the host in the Rex
+app (sbxlib/rex.py says why). Each app's own list is the record of which
 sandboxes are in it: nothing on the host or in the VM records the choice, so
 `sbx rm` and `sbx layout` ask each app.
 """

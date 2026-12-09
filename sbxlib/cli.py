@@ -283,8 +283,8 @@ sbx: throwaway Proxmox sandboxes for development
 
 WHAT IT IS
   One command makes a VM on the Proxmox host in a few minutes, from one of
-  your templates: the core (Node, Docker, Chrome, Claude Code, herdr) and the
-  components that its definition names (Ruby, Go, Rust, mise, ...).
+  your templates: the core (Node, Docker, Chrome, Claude Code, herdr, Rex) and
+  the components that its definition names (Ruby, Go, Rust, mise, ...).
   The VM gets a name at once, and every port on it is direct, with https on
   the same port:
 
@@ -1308,19 +1308,44 @@ def _rc_directory(project: Project | None) -> str:
     return f"/home/dev/code/{project.name}" if project else "/home/dev/code"
 
 
+def _confirm_remote_control(hostname: str, profile: str, signed_in: bool) -> bool:
+    """The risks of the full login, then the sandbox's name typed back. Each
+    time, in each profile: no switch skips it, so a script or an agent cannot
+    start Remote Control without the user at the terminal."""
+    short = hostname[4:]
+    later =f"sbx remote-control {short}" + ("" if profile == remotecontrol.ALLOWED_PROFILE else " --allow-agent")
+    if signed_in:
+        warn(f"{hostname} has a full claude.ai login, and Remote Control lets your claude.ai account drive it:")
+    else:
+        warn(f"Remote Control puts a full claude.ai login in {hostname}:")
+    for item in remotecontrol.risks(profile):
+        print(f"  - {item}", file=sys.stderr)
+    print(f"  To remove the login: sbx remote-control {short} --off, then revoke it at claude.ai "
+          "(Settings, then the sessions).", file=sys.stderr, flush=True)
+    if not sys.stdin.isatty():
+        warn(f"Remote Control needs your confirmation in a terminal. Later: {later}")
+        return False
+    try:
+        answer = input(f"Type {short} to continue: ").strip()
+    except EOFError:
+        answer = ""
+    if answer not in (short, hostname):
+        warn(f"not confirmed: Remote Control is not set up. Later: {later}")
+        return False
+    return True
+
+
 def _remote_control_setup(cfg: Config, runner: Runner, vm: Vm, hostname: str, profile: str,
                           project: Project | None, mode: str, allow_agent: bool = False) -> bool:
-    """Sign the sandbox in (one click and one paste, on the Mac) and start the
-    server. Returns whether the server runs."""
+    """Show the risks and get the user's confirmation, sign the sandbox in (one
+    click and one paste, on the Mac), and start the server. Returns whether
+    the server runs."""
     remotecontrol.check_profile(profile, hostname, allow_agent)
-    if profile != remotecontrol.ALLOWED_PROFILE:
-        warn(f"{hostname} is an {profile} sandbox. Its claude.ai login can make API keys on your "
-             "organization, and the agent in it can read that login. `sbx rm` is the way to take it back")
+    signed_in = remotecontrol.logged_in(vm)
+    if not _confirm_remote_control(hostname, profile, signed_in):
+        return False
     directory = _rc_directory(project)
-    if not remotecontrol.logged_in(vm):
-        if not sys.stdin.isatty():
-            warn(f"Remote Control needs a sign-in, which needs a terminal. Later: sbx remote-control {hostname[4:]}")
-            return False
+    if not signed_in:
         url = remotecontrol.start_login(vm, directory)
         print("\nRemote Control: sign the sandbox in. Open the link, click Authorize,")
         print(f"copy the code the page shows, and paste it here.\n  {url}")
@@ -1345,8 +1370,13 @@ def cmd_remote_control(args, cfg: Config, runner: Runner, api=None) -> int:
     box = _pve(cfg, runner, api).require(hostname)
     vm = Vm(cfg, runner, hostname)
     if args.off:
-        remotecontrol.disable(vm)
-        info(f"{hostname}: Remote Control server stopped and disabled; the sign-in stays")
+        if not remotecontrol.disable(vm):
+            warn(f"{hostname}: sbx could not confirm that the claude.ai login left the sandbox. "
+                 f"Try again: sbx remote-control {args.name} --off")
+            return 1
+        info(f"{hostname}: Remote Control server stopped, and the sandbox is signed out of claude.ai")
+        print("  A snapshot taken after the sign-in still has a copy of the login. "
+              "Revoke it at claude.ai (Settings, then the sessions).")
         return 0
     if args.status:
         print(f"{hostname}: {remotecontrol.status(vm)}")
@@ -1777,6 +1807,11 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
             info("Claude Code is signed in to your Claude subscription")
     # Before the recipe, which can commit, and before the 'clean' snapshot.
     _install_git_author(cfg, runner, vm, project)
+    requested = list(backends)
+    if "rex" in backends and (why := _ensure_rex(vm, hostname)):
+        # Before the 'clean' snapshot, so a rollback keeps Rex.
+        warn(f"{why}. Later: sbx rex {args.name}")
+        backends = [b for b in backends if b != "rex"]
     code = 0
     if project is not None:
         try:
@@ -1823,13 +1858,25 @@ def cmd_new(args, cfg: Config, runner: Runner, api=None) -> int:
     print(f"\n{hostname} is up ({profile}, template {template.name}, VM {vmid}"
           + (f", expires {expires}" if expires else "") + ")")
     print(f"  ssh    sbx ssh {args.name}        (or: ssh {hostname})")
-    if "herdr" in joined:
-        print(f"  herdr  in your herdr sidebar     (a full window: sbx herdr {args.name} --attach)")
-    if "rex" in joined:
-        print("  rex    in your Rex hosts         (open Rex and pick it)")
+    for line in _backend_lines(cfg, hostname, requested, joined):
+        print(line)
     print(f"  web    {scheme}://{cfg.fqdn(hostname)}:<port>")
     print(f"  files  {runtime.files_url(cfg, hostname, https)}   (in the sandbox: sbx-share <file>)")
     return 1 if code else 0
+
+
+def _backend_lines(cfg: Config, hostname: str, requested: list[str], joined: list[str]) -> list[str]:
+    """The summary of `sbx new` and `sbx fork`: one line for each app asked for."""
+    short, lines = hostname[4:], []
+    for name in requested:
+        if name in joined and name == "herdr":
+            lines.append(f"  herdr  in your herdr sidebar     (a full window: sbx herdr {short} --attach)")
+        elif name in joined:
+            lines.append(f"  rex    {rex_mod.endpoint(hostname, cfg.vm_user)}   "
+                         "(add it once in the Rex app: \"Add Remote Host…\")")
+        elif backends_mod.MODULES[name].available():
+            lines.append(f"  {name:<6} not set up: see the warning above. Later: sbx {name} {short}")
+    return lines
 
 
 def _runtime(vm: Vm, cfg: Config, hostname: str, profile: str, **kw) -> runtime.Report:
@@ -1954,47 +2001,72 @@ def _choose_backends(cfg: Config, args) -> list[str]:
 
 
 def _rex_in_sandbox(vm: Vm) -> bool:
-    """The Mac's Rex reaches the sandbox's own rex over SSH; the template's `rex` component has it."""
+    """The Mac's Rex reaches the sandbox's own rex over SSH; the template core has it."""
     try:
         return vm.run("command -v rex >/dev/null 2>&1", check=False).code == 0
     except (CommandError, VmError):
         return False
 
 
-def _rex_missing(hostname: str) -> str:
-    return (f"{hostname} has no rex. Add the rex component to its template's definition and run "
-            "`sbx template rebuild <template>`; a sandbox made after that has it")
+# The script goes to a file first: `sh -s` would read it from stdin, where apt
+# and the Rex installer could eat the rest of it.
+_REX_INSTALL_RUN = 't="$(mktemp)" && cat > "$t" && sudo sh "$t" </dev/null; rc=$?; rm -f "$t"; exit $rc'
+
+
+def _ensure_rex(vm: Vm, hostname: str) -> str:
+    """'' when the sandbox has Rex, else why not. A template from before Rex
+    joined the core has none; sbx installs it with the core's own script
+    (template/files/install-rex.sh), as herdr is there in every sandbox."""
+    if _rex_in_sandbox(vm):
+        return ""
+    info(f"installing Rex in {hostname}: its template is older than Rex in the core")
+    try:
+        done = vm.run(_REX_INSTALL_RUN, input=(runtime.FILES / "install-rex.sh").read_bytes(), check=False)
+    except (CommandError, VmError) as exc:
+        return f"the Rex install in {hostname} failed: {exc}"
+    if done.code != 0 or not _rex_in_sandbox(vm):
+        lines = (done.stderr or done.stdout or "").strip().splitlines()
+        return f"the Rex install in {hostname} failed: {lines[-1] if lines else f'exit {done.code}'}"
+    info(f"Rex is installed in {hostname}")
+    return ""
 
 
 def _backend_add(runner: Runner, vm: Vm, hostname: str, profile: str, name: str) -> bool:
-    """Best effort: put the sandbox in one terminal app on this Mac. True when it is there."""
-    short = hostname[4:]
-    if name == "herdr":
-        if not herdr_mod.available():
-            return False     # the default set: no herdr on this Mac is no news
-        result = herdr_mod.add(runner, hostname)
-    else:
-        if not rex_mod.available():
-            warn(f"Rex is not installed on this Mac, so {hostname} is not in your Rex hosts")
-            return False
-        if not _rex_in_sandbox(vm):
-            warn(_rex_missing(hostname))
-            return False
-        result = rex_mod.add(runner, hostname)
+    """Best effort: make the sandbox ready for one terminal app on this Mac. True when it is."""
+    if name == "rex":
+        return _rex_ready(runner, vm, hostname, profile)
+    if not herdr_mod.available():
+        return False     # the default set: no herdr on this Mac is no news
+    result = herdr_mod.add(runner, hostname)
     if result not in ("added", "present"):
-        warn(f"could not add {hostname} to {backends_mod.TITLE[name]}: {result}. Try: sbx {name} {short}")
+        warn(f"could not add {hostname} to herdr: {result}. Try: sbx herdr {hostname[4:]}")
         return False
     if result == "added":
-        info(f"{hostname} is in {backends_mod.WHERE[name]}")
-    if name == "rex" and profile == "agent":
+        info(f"{hostname} is in your herdr sidebar")
+    return True
+
+
+def _rex_ready(runner: Runner, vm: Vm, hostname: str, profile: str) -> bool:
+    """sbx adds no Rex host: the Mac app shows only the hosts that it added
+    itself (sbxlib/rex.py). It checks the sandbox and names the address."""
+    if not rex_mod.available():
+        warn(f"Rex is not installed on this Mac, so {hostname} gets no Rex panes")
+        return False
+    if why := _ensure_rex(vm, hostname):
+        warn(f"{why}. Later: sbx rex {hostname[4:]}")
+        return False
+    if not rex_mod.find(runner, hostname):
+        info(f"{hostname} is ready for Rex. To see it, add it once: {rex_mod.how_to_add(hostname, vm.cfg.vm_user)}")
+    if profile == "agent":
         warn(REX_AGENT_NOTE)
     return True
 
 
-def _layout_driver(runner: Runner, hostname: str, name: str):
+def _layout_driver(runner: Runner, vm: Vm, hostname: str, name: str):
     if name == "herdr":
         return layout_mod.Herdr(runner, hostname)
-    return layout_mod.Rex(runner, rex_mod.command(), hostname)
+    # The address, not a host's label: the build needs no entry in the app.
+    return layout_mod.Rex(runner, rex_mod.command(), rex_mod.endpoint(hostname, vm.cfg.vm_user))
 
 
 def _layout_build(runner: Runner, vm: Vm, hostname: str, project_name: str, backends: list[str], *,
@@ -2030,11 +2102,14 @@ def _layout_build(runner: Runner, vm: Vm, hostname: str, project_name: str, back
         if not backends_mod.MODULES[name].available():
             fail(f"{title} is not installed on this Mac, so its panes were not built")
             continue
-        if not backends_mod.MODULES[name].find(runner, hostname):
-            fail(f"{hostname} is not in {backends_mod.WHERE[name]}, so its panes were not built")
+        if name == "herdr" and not herdr_mod.find(runner, hostname):
+            fail(f"{hostname} is not in your herdr sidebar, so its panes were not built")
+            continue
+        if name == "rex" and not _rex_in_sandbox(vm):
+            fail(f"{hostname} has no Rex, so its panes were not built. Install it: sbx rex {hostname[4:]}")
             continue
         try:
-            h = _layout_driver(runner, hostname, name)
+            h = _layout_driver(runner, vm, hostname, name)
             ids = layout_mod.build(h, lay, f"{home}/{clone}", run=run, replace=replace)
             problems = layout_mod.check(h, lay, ids)
         except layout_mod.LayoutError as exc:
@@ -2109,7 +2184,7 @@ def cmd_rex(args, cfg: Config, runner: Runner, api=None) -> int:
         raise ConfigError("Rex is not installed on this Mac (/Applications/Rex.app, or rex on the PATH)")
     if args.off:
         if rex_mod.remove(runner, hostname):
-            info(f"{hostname} left your Rex hosts")
+            info(f"{hostname} left your Rex hosts. If the Rex app still shows it, remove it there (\"Remove Host…\")")
         else:
             info(f"{hostname} is not in your Rex hosts")
         return 0
@@ -2117,15 +2192,13 @@ def cmd_rex(args, cfg: Config, runner: Runner, api=None) -> int:
     box = _pve(cfg, runner, api).require(hostname)
     if box.status != "running":
         raise ConfigError(f"{hostname} is {box.status}; start it first")
-    if not _rex_in_sandbox(Vm(cfg, runner, hostname)):
-        raise ConfigError(_rex_missing(hostname))
-    result = rex_mod.add(runner, hostname)
-    if result == "added":
-        info(f"{hostname} is in your Rex hosts; open Rex and pick it there")
-    elif result == "present":
-        info(f"{hostname} is in your Rex hosts already; open Rex and pick it there")
+    if why := _ensure_rex(Vm(cfg, runner, hostname), hostname):
+        raise ConfigError(why)
+    # No `rex hosts add`: the app does not show a host that it did not add (sbxlib/rex.py).
+    if host := rex_mod.find(runner, hostname):
+        info(f"{hostname} is in your Rex hosts as {host.get('label')}; open Rex and pick it there")
     else:
-        raise ConfigError(f"Rex could not add {hostname}: {result}")
+        info(f"{hostname} is ready for Rex; {rex_mod.how_to_add(hostname, cfg.vm_user)}")
     if box.profile == "agent":
         warn(REX_AGENT_NOTE)
     return 0
@@ -2225,7 +2298,10 @@ def _confirm(question: str, yes: bool) -> bool:
 
 # `sbx fork`, in the copy, while its sidecar lets nothing out: stop every Claude
 # service and process, and delete the copied claude.ai login. With the
-# internet, the copy would refresh that login and sign the original out.
+# internet, the copy would refresh that login and sign the original out. The
+# copied Rex state goes too: its host-id is the original's server identity, and
+# its sessions would come back in the copy. Rex makes new state on the next
+# connection.
 FORK_CLEAN = r"""
 systemctl --user disable --now sbx-remote-control.service sbx-claude-resume.service sbx-claude-track.timer >/dev/null 2>&1 || true
 tmux -L sbx-resume kill-server 2>/dev/null || true
@@ -2233,9 +2309,11 @@ tmux kill-server 2>/dev/null || true
 pkill -u "$(id -u)" -x claude 2>/dev/null || true
 sleep 1
 pkill -9 -u "$(id -u)" -x claude 2>/dev/null || true
+pkill -u "$(id -u)" -x rex 2>/dev/null || true
 rm -f ~/.claude/.credentials.json ~/.local/state/sbx/claude-sessions.json ~/.local/state/sbx/claude-resume.log
+rm -rf ~/.local/state/rex
 sudo sh -c 'rm -f /etc/machine-id /var/lib/dbus/machine-id && systemd-machine-id-setup >/dev/null'
-test ! -e ~/.claude/.credentials.json && ! pgrep -u "$(id -u)" -x claude >/dev/null
+test ! -e ~/.claude/.credentials.json && ! pgrep -u "$(id -u)" -x claude >/dev/null && test ! -e ~/.local/state/rex
 """
 _FORK_KEEP_TAGS = ("sbx", "sbx-agent", "sbx-personal")
 
@@ -2340,8 +2418,7 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
     _install_cert(cfg, runner, vm)
     # The copy holds the original's name in its facts and its notes.
     _runtime(vm, cfg, new_host, "agent")
-    for name in backends:
-        _backend_add(runner, vm, new_host, "agent", name)
+    joined = [b for b in backends if _backend_add(runner, vm, new_host, "agent", b)]
     # 6. The original's snapshot is not needed by a full copy.
     if not args.keep_snapshot:
         pve.delete_snapshot(node, src.vmid, snap)
@@ -2350,6 +2427,8 @@ def cmd_fork(args, cfg: Config, runner: Runner, api=None) -> int:
     print(f"\n{new_host} is up: a copy of {src_host} (VM {vmid}"
           + (f", expires {expires}" if expires else "") + ")")
     print(f"  ssh    sbx ssh {args.new_name}")
+    for line in _backend_lines(cfg, new_host, backends, joined):
+        print(line)
     print(f"  Claude Code in it has no claude.ai login. Remote Control: sbx remote-control {args.new_name} --allow-agent")
     print("  a conversation of the original continues there as a branch: claude --resume <id>")
     return 0
@@ -2717,7 +2796,7 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("remote-control", help="sign a sandbox in to claude.ai and run its Remote Control server")
     s.add_argument("name")
     s.add_argument("--mode", metavar="MODE", help="permission mode of the sessions (acceptEdits, bypassPermissions, ...)")
-    s.add_argument("--off", action="store_true", help="stop and disable the server")
+    s.add_argument("--off", action="store_true", help="stop the server and sign the sandbox out of claude.ai")
     s.add_argument("--status", action="store_true", help="the server's state")
     s.add_argument("--allow-agent", action="store_true",
                    help="sign an AGENT sandbox in too: its login can make API keys on your organization")
@@ -2756,9 +2835,9 @@ def build_parser() -> argparse.ArgumentParser:
     how.add_argument("--off", action="store_true", help="take the sandbox out of your herdr sidebar")
     s.set_defaults(fn=cmd_herdr)
 
-    s = sub.add_parser("rex", help="put the sandbox in your Rex hosts (its template needs the rex component)")
+    s = sub.add_parser("rex", help="get the sandbox ready for Rex (installs it if missing) and print the address to add")
     s.add_argument("name")
-    s.add_argument("--off", action="store_true", help="take the sandbox out of your Rex hosts")
+    s.add_argument("--off", action="store_true", help="remove the sandbox's entry from your Rex hosts")
     s.set_defaults(fn=cmd_rex)
 
     s = sub.add_parser("layout", help="build the project's .sandbox/herdr.toml panes in the sandbox's herdr and Rex")

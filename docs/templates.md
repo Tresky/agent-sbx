@@ -16,7 +16,7 @@ flowchart LR
         direction TB
         img["cloud image<br/><small>Ubuntu 26.04 or<br/>Debian 13 genericcloud</small>"]
         vm["build VM<br/><small>cloud-init + payload</small>"]
-        core["provision.sh: the core<br/><small>Docker · Node · Chrome<br/>Claude Code · herdr · mirror</small>"]
+        core["provision.sh: the core<br/><small>Docker · Node · Chrome<br/>Claude Code · herdr · Rex · mirror</small>"]
         comps["components<br/><small>ruby · rails · go · rust<br/>python · mise · sidecar …</small>"]
         seal["seal<br/><small>new machine id,<br/>no host keys, no logs</small>"]
         img --> vm --> core --> comps --> seal
@@ -38,8 +38,8 @@ flowchart LR
 ## What is in a template
 
 Every template has the **core**: the base tools, git, Docker, Node, Chrome
-(through `agent-browser`, with Playwright's libraries), Claude Code, herdr, and
-the port mirror. sbx itself needs these. The one exception is a `bare`
+(through `agent-browser`, with Playwright's libraries), Claude Code, herdr,
+Rex, and the port mirror. sbx itself needs these. The one exception is a `bare`
 definition, which gets none of it: the sidecar.
 
 A template starts from Ubuntu 26.04, or from the cloud image that its
@@ -59,7 +59,6 @@ A template adds **components**. A component is one shell file in
 | `odin` | Odin, with wgpu-native, premake, SDL2, Lua and software Vulkan |
 | `gis` | GEOS, GDAL and PROJ |
 | `media` | ffmpeg |
-| `rex` | the Rex server package, for `sbx rex` and `backends = ["rex"]`. It starts no server: each sandbox starts its own. |
 | `mise` | mise, with its shims on the PATH of every shell. `[mise] tools` installs tools in the template, such as `["python@3.13"]`. It trusts the config files under `~/code`. |
 | `postgres` | PostgreSQL from the PostgreSQL project's apt repository, with PostGIS; the sandbox user is a superuser of the local cluster |
 | `android` | a JDK, the Android SDK (command-line tools, platform-tools, a platform, build tools), and with `emulator = true` the emulator and a device, run with KVM |
