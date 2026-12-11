@@ -732,7 +732,7 @@ The portal has these pages:
 | Sandboxes | Make, start, stop, snapshot and destroy sandboxes. Each sandbox has tabs for its facts and charts, its listening ports, its system, its logs, its snapshots, its Remote Control, its Proxmox configuration and its Proxmox tasks. |
 | Templates | See each template and its versions. Edit a local definition, export or import a template, and see the components. |
 | Projects | See each project's recipe, inputs, bindings and sandboxes. Store or remove its git token, and install it into a sandbox that runs already. |
-| Tokens | Store, send or remove the Claude token. See the git token of each project. |
+| Tokens | Store, send or remove the Claude token. See each git token, a project's or a [named one](#a-sandbox-for-several-repositories), and the sandboxes that hold it. Add, replace, send, take out or remove a named token. A repository with no token of its own is normal: a named token can cover it. |
 | Upgrades | See what is behind: each template's pins against the newest releases (Odin, its wgpu-native, premake, Go), the tools in each running sandbox, the sbx files that `sbx update` would write, and herdr on this Mac. Rebuild a template in Terminal, or update a sandbox's sbx files. |
 | Previews | See every published address, and who may open each. Change who may open one, or withdraw it. Add, change and remove the policies (the people). Before previews are set up, it shows the steps, and it runs `sbx cloudflare-setup` in Terminal, which asks for the token there. |
 | Exposure | See what reaches out of each sandbox: a claude.ai login, the public previews, the ports on your tailnet, the files in `~/share`. See where its Claude token and git tokens are, and how many snapshots hold a copy of the disk. |

@@ -1520,6 +1520,81 @@ def git_token_remove(ctx: Context, req, name: str) -> dict:
                                  f"project:{name}"))
 
 
+# --- every git token: a project's, or a named one ------------------------------
+
+def git_tokens(ctx: Context, req) -> dict:
+    """Every stored git token. A token names no repository, and a repository
+    names no token: a repository with no token of its own is no fault, because
+    a sandbox clones it with the named tokens that it holds."""
+    entries = projects_mod.load()
+    error = None
+    try:
+        boxes = list(ctx.pve().sandboxes())
+    except Exception as exc:  # noqa: BLE001 - the list must work without the host
+        boxes, error = [], str(exc)
+    tokens = [{"name": t.name, "project": t.name if t.name in entries else None, "host": t.host,
+               "stored": t.stored, "own_command": t.own_command, "item": gittoken.keychain_service(t.name),
+               "sandboxes": [n[4:] for n in t.sandboxes]}
+              for t in cli._stored_git_tokens(ctx.runner, boxes)]
+    own = {t["name"] for t in tokens}
+    cfg = ctx.cfg()
+    return {"tokens": tokens, "error": error,
+            "repos_without": sorted(n for n in entries if n not in own),
+            "fallback_host": cfg.git_token_host if cfg.git_token_command else None}
+
+
+def _token_name(name: str) -> str:
+    """A named token's name. A project's token has the project's page."""
+    try:
+        gittoken.check_name(name)
+    except InputError as exc:
+        raise bad(str(exc)) from None
+    if name in projects_mod.load():
+        raise bad(f"{name} is a project: its page stores, sends and removes its token")
+    return name
+
+
+def git_token_named_set(ctx: Context, req) -> dict:
+    """Store a named token, or replace one: `sbx git-token --name`."""
+    name = _token_name(_str(req.body, "name", required=True))
+    token = _secret(req.body, "token")
+    args = ["git-token", "--stdin", f"--name={name}"]
+    if host := _str(req.body, "host", _HOST_RE):
+        args.append(f"--host={host}")
+    if user := _str(req.body, "username", _USER_RE):
+        args.append(f"--username={user}")
+    return _job(ctx.jobs.run_sbx(args, f"Store the git token {name}", f"git-token:{name}",
+                                 stdin=(token + "\n").encode()))
+
+
+def _named_sandboxes(req, name: str, verb: str) -> tuple[str, list[str]]:
+    name = _token_name(name)
+    wanted = [_sandbox_name(n)[4:] for n in _names_list(req.body, "sandboxes", _BOX_RE)]
+    if not wanted:
+        raise bad(f"name at least one sandbox to {verb}")
+    return name, wanted
+
+
+def git_token_named_push(ctx: Context, req, name: str) -> dict:
+    """The stored token, into sandboxes that run already."""
+    name, wanted = _named_sandboxes(req, name, "send it to")
+    return _job(ctx.jobs.run_sbx(["git-token", f"--name={name}", *[f"--push={n}" for n in wanted]],
+                                 f"Send the git token {name} to {', '.join(wanted)}", f"git-token:{name}"))
+
+
+def git_token_named_drop(ctx: Context, req, name: str) -> dict:
+    """The token, out of the sidecars of these sandboxes."""
+    name, wanted = _named_sandboxes(req, name, "take it out of")
+    return _job(ctx.jobs.run_sbx(["git-token", f"--name={name}", *[f"--drop={n}" for n in wanted]],
+                                 f"Take the git token {name} out of {', '.join(wanted)}", f"git-token:{name}"))
+
+
+def git_token_named_remove(ctx: Context, req, name: str) -> dict:
+    name = _token_name(name)
+    return _job(ctx.jobs.run_sbx(["git-token", f"--name={name}", "--remove"], f"Remove the git token {name}",
+                                 f"git-token:{name}"))
+
+
 # --- the Claude token -----------------------------------------------------------
 
 def claude(ctx: Context, req) -> dict:
@@ -1812,6 +1887,11 @@ ROUTES = [
     ("POST", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token", git_token_set),
     ("DELETE", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token", git_token_remove),
     ("POST", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token/push", git_token_push),
+    ("GET", r"/api/git-tokens", git_tokens),
+    ("POST", r"/api/git-tokens", git_token_named_set),
+    ("DELETE", r"/api/git-tokens/(?P<name>[a-z0-9][a-z0-9._-]{0,62})", git_token_named_remove),
+    ("POST", r"/api/git-tokens/(?P<name>[a-z0-9][a-z0-9._-]{0,62})/push", git_token_named_push),
+    ("POST", r"/api/git-tokens/(?P<name>[a-z0-9][a-z0-9._-]{0,62})/drop", git_token_named_drop),
     ("GET", r"/api/claude-token", claude),
     ("POST", r"/api/claude-token", claude_set),
     ("POST", r"/api/claude-token/push", claude_push),

@@ -1956,7 +1956,7 @@ async function pageProject(main, [name]) {
 // --- pages: tokens -------------------------------------------------------------------------
 
 async function pageTokens(main) {
-  const [c, pj, sb] = await Promise.all([GET("/api/claude-token"), GET("/api/projects"), GET("/api/sandboxes").catch(() => ({ sandboxes: [] }))]);
+  const [c, g, sb] = await Promise.all([GET("/api/claude-token"), GET("/api/git-tokens"), GET("/api/sandboxes").catch(() => ({ sandboxes: [] }))]);
   const tok = h("input", { type: "password", autocomplete: "off", placeholder: "sk-ant-oat01-…" });
   page(main, { title: "Tokens", sub: "Every token lives in the macOS keychain. The portal shows whether one is there, never its value." },
   c.warning ? banner("warn", c.warning) : null,
@@ -1984,12 +1984,107 @@ async function pageTokens(main) {
       kv([["Keychain item", h("span", { class: "mono small" }, "sbx-pve-token")], ["Scope", "the sandbox pool, the templates, the two sandbox bridges"]]),
       h("div", { class: "small muted" }, "`sbx setup` makes this token, one per Mac. The checks prove that its rights are no wider than they must be."),
       h("div", { class: "row" }, h("a", { class: "btn", href: "#/checks" }, icon("check"), "Check the token scope"))))),
-  card("Git tokens, one per project", table(["Project", "Token", "Keychain item", ""], pj.projects.map((p) => h("tr", {},
-    h("td", {}, h("a", { href: `#/projects/${enc(p.name)}` }, p.name)),
-    h("td", {}, p.token ? pill("stored", "ok") : h("span", { class: "dim" }, "none")),
-    h("td", { class: "mono small" }, `sbx-git-${p.name}`),
-    h("td", { class: "right" }, h("a", { class: "btn small", href: `#/projects/${enc(p.name)}` }, p.token ? "Change" : "Add")))),
-  { empty: "No project yet." }), { flush: true, class: "mt" }));
+  gitTokensCard(g, sb.sandboxes));
+}
+
+// Every stored git token: a project's, or a named one. A token names no
+// repository, and a repository names no token, so a repository with no token
+// of its own is no fault: a sandbox clones it with the named tokens it holds.
+function gitTokensCard(g, boxes) {
+  const stored = (t) => t.own_command ? pill("a command in the binding", "info")
+    : t.stored ? pill("stored", "ok") : pill("not in the keychain", "fail");
+  const holders = (t) => t.sandboxes.length ? t.sandboxes.map((n, i) => [i ? ", " : "", h("a", { href: `#/sandboxes/${n}` }, n)]) : h("span", { class: "dim" }, "none");
+  const actions = (t) => t.project
+    ? h("a", { class: "btn small", href: `#/projects/${enc(t.project)}` }, "Open the project")
+    : menu([
+      // `--push` sends the item in the keychain; with none, there is nothing to send.
+      t.stored ? { label: "Send to sandboxes…", icon: "upload", run: () => sendGitTokenDialog(t, boxes) } : null,
+      t.sandboxes.length ? { label: "Take out of sandboxes…", icon: "x", run: () => dropGitTokenDialog(t) } : null,
+      { label: "Replace…", icon: "key", run: () => namedGitTokenDialog(t) },
+      "-",
+      { label: "Remove…", icon: "trash", danger: true, run: async () => {
+        if (!(await confirmDialog({ title: `Remove the git token ${t.name}?`, danger: true, action: "Remove",
+          text: t.sandboxes.length ? `The token leaves this Mac. ${t.sandboxes.join(", ")} keep their copy: take it out of them first, and revoke it at the git host.`
+            : "The token leaves this Mac. Also revoke it at the git host." }))) return;
+        startJob(DELETE(`/api/git-tokens/${enc(t.name)}`), { onDone: () => render() });
+      } }]);
+  const rows = g.tokens.map((t) => h("tr", {},
+    h("td", {}, h("b", { class: "mono" }, t.name), h("div", { class: "mono small dim" }, t.item)),
+    h("td", {}, t.project ? ["project ", h("a", { href: `#/projects/${enc(t.project)}` }, t.project)] : pill("named", "info")),
+    h("td", { class: "mono small" }, t.host),
+    h("td", {}, stored(t)),
+    h("td", { class: "small" }, holders(t)),
+    h("td", { class: "right" }, actions(t))));
+  const without = g.repos_without;
+  return card("Git tokens", h("div", { class: "stack" },
+    g.error ? banner("warn", "Proxmox does not answer, so the sandboxes that hold each token are unknown: ", g.error) : null,
+    table(["Token", "For", "Host", "Secret", "Sandboxes", ""], rows,
+      { empty: "No git token yet. A named token goes to any sandbox; a project's token clones its agent sandboxes." }),
+    h("div", { class: "small muted", style: "padding:0 16px 14px" },
+      "A token names no repository. A project's token clones that project's agent sandboxes. A named token goes to any sandbox with ",
+      h("code", {}, "sbx new <name> --git <token>"), ", and the sidecar tries it for each repository on its host.",
+      without.length ? [" ", `${without.length} registered ${without.length === 1 ? "repository has" : "repositories have"} no token of their own (`,
+        without.map((n, i) => [i ? ", " : "", h("a", { href: `#/projects/${enc(n)}` }, n)]),
+        "). That is normal when a named token covers them."] : null,
+      g.fallback_host ? [" The token of config.toml (", h("code", {}, "git_token_command"), `, for ${g.fallback_host}) is the fallback for a project with no token.`] : null)),
+  { flush: true, class: "mt", actions: btn("Add a named token", () => namedGitTokenDialog(null), { icon: "plus", class: "small" }) });
+}
+
+function namedGitTokenDialog(t) {
+  const name = h("input", { placeholder: "work", autocomplete: "off", value: t ? t.name : "", disabled: !!t });
+  const token = h("input", { type: "password", autocomplete: "off", placeholder: "github_pat_… or glpat-…" });
+  const host = h("input", { placeholder: "github.com", value: t ? t.host : "" });
+  const user = h("input", { placeholder: "x-access-token" });
+  modal({
+    title: t ? `Replace the git token ${t.name}` : "Add a named git token",
+    body: [h("div", { class: "small muted" }, "A named token belongs to no project and names no repository. Give it read access (or read and write, to push) on the repositories that its sandboxes need. The portal sends it to `sbx git-token --name` over stdin; it goes into the keychain and nowhere else."),
+      h("div", { class: "form-grid" },
+        h("label", { class: "field" }, h("span", {}, "Name"), name, h("span", { class: "hint" }, "Lowercase letters, digits, '.', '_' and '-'.")),
+        h("label", { class: "field" }, h("span", {}, "Git host"), host),
+        h("label", { class: "field wide" }, h("span", {}, "Token"), token),
+        h("label", { class: "field" }, h("span", {}, "User name"), user)),
+      t && t.sandboxes.length ? h("div", { class: "small muted" }, `${t.sandboxes.join(", ")} keep the old token until you send them the new one.`) : null],
+    foot: (close) => [btn("Cancel", close), btn("Store", () => {
+      if (!name.value.trim()) { toast("The name is empty", "", "warn"); return; }
+      if (!token.value.trim()) { toast("The token is empty", "", "warn"); return; }
+      const body = { name: name.value.trim(), token: token.value, host: host.value.trim(), username: user.value.trim() };
+      token.value = "";
+      close();
+      startJob(POST("/api/git-tokens", body), { onDone: () => render() });
+    }, { class: "primary" })],
+  });
+}
+
+function sendGitTokenDialog(t, boxes) {
+  const running = boxes.filter((b) => b.status === "running");
+  const picks = running.map((b) => ({ b, el: h("input", { type: "checkbox" }) }));
+  modal({
+    title: `Send the git token ${t.name}`,
+    body: [h("div", { class: "small muted" }, "The token goes into the sidecar of each sandbox that you tick; the VM holds a placeholder. A sandbox with no sidecar keeps one token, in the VM. The send restarts the sidecar's proxy."),
+      picks.length ? h("div", { class: "stack" }, picks.map(({ b, el }) => h("label", { class: "check" }, el, b.name, " ", profilePill(b.profile),
+        t.sandboxes.includes(b.name) ? [" ", pill("holds it", "ok")] : null))) : h("div", { class: "empty" }, "No sandbox runs.")],
+    foot: (close) => [btn("Cancel", close), btn("Send", () => {
+      const names = picks.filter((x) => x.el.checked).map((x) => x.b.name);
+      if (!names.length) { toast("Tick a sandbox first", "", "warn"); return; }
+      close();
+      startJob(POST(`/api/git-tokens/${enc(t.name)}/push`, { sandboxes: names }), { onDone: () => render() });
+    }, { class: "primary" })],
+  });
+}
+
+function dropGitTokenDialog(t) {
+  const picks = t.sandboxes.map((n) => ({ n, el: h("input", { type: "checkbox" }) }));
+  modal({
+    title: `Take the git token ${t.name} out`,
+    body: [h("div", { class: "small muted" }, "The sidecar of each sandbox that you tick forgets the token, and its proxy restarts. The keychain keeps it."),
+      h("div", { class: "stack" }, picks.map(({ n, el }) => h("label", { class: "check" }, el, n)))],
+    foot: (close) => [btn("Cancel", close), btn("Take it out", () => {
+      const names = picks.filter((x) => x.el.checked).map((x) => x.n);
+      if (!names.length) { toast("Tick a sandbox first", "", "warn"); return; }
+      close();
+      startJob(POST(`/api/git-tokens/${enc(t.name)}/drop`, { sandboxes: names }), { onDone: () => render() });
+    }, { class: "danger" })],
+  });
 }
 
 function pushDialog(boxes) {

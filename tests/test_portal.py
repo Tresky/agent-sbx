@@ -581,6 +581,82 @@ class PortalTest(unittest.TestCase):
         status, _, _ = self.request("POST", "/api/projects/app/git-token/push", {"sandboxes": ["../x"]})
         self.assertEqual(status, 400)
 
+    # --- every git token: a project's, or a named one ---
+    def bind(self, name, host="github.com"):
+        from sbxlib import gittoken
+        gittoken.write_binding(self.home / "bindings" / f"{name}.toml", name, host, "x-access-token")
+
+    def test_git_tokens_lists_named_tokens_that_no_repository_matches(self):
+        (self.home / "projects.toml").write_text('[projects."app"]\nurl = "git@github.com:me/app.git"\n'
+                                                 '[projects."web"]\nurl = "git@github.com:me/web.git"\n')
+        self.bind("app")
+        self.bind("work", "gitlab.com")
+        (self.home / "bindings" / "web.toml").write_text('[inputs.key]\nvalue = "x"\n')   # inputs, no token
+        self.fake.resources[1]["tags"] += ";sbx-git-work"
+        status, body, _ = self.request("GET", "/api/git-tokens")
+        self.assertEqual(status, 200, body)
+        tokens = {t["name"]: t for t in body["tokens"]}
+        self.assertEqual(sorted(tokens), ["app", "work"])
+        self.assertEqual(tokens["app"]["project"], "app")
+        self.assertIsNone(tokens["work"]["project"], "a named token belongs to no project")
+        self.assertEqual(tokens["work"]["host"], "gitlab.com")
+        self.assertEqual(tokens["work"]["sandboxes"], ["lab"])
+        self.assertEqual(tokens["work"]["item"], "sbx-git-work")
+        self.assertFalse(tokens["work"]["own_command"])
+        self.assertEqual(body["repos_without"], ["web"])
+        self.assertIsNone(body["fallback_host"])
+
+    def test_git_tokens_works_without_the_host(self):
+        self.bind("work")
+
+        def down(method, path, params=None):
+            raise RuntimeError("no route to host")
+        self.ctx._api = down
+        status, body, _ = self.request("GET", "/api/git-tokens")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([t["name"] for t in body["tokens"]], ["work"])
+        self.assertIn("no route to host", body["error"])
+
+    def test_a_named_token_goes_to_stdin_and_nowhere_else(self):
+        status, body, _ = self.request("POST", "/api/git-tokens",
+                                       {"name": "work", "token": SECRET, "host": "gitlab.com", "username": "me"})
+        self.assertEqual(status, 200, body)
+        j = self.wait_job(body["job"]["id"])
+        self.assertIn("ARGS git-token --stdin --name=work --host=gitlab.com --username=me", j["lines"])
+        self.assertIn(f"STDIN {len(SECRET) + 1}", j["lines"])
+        self.assertNotIn(SECRET, json.dumps(j))
+        for record in (self.home / "portal" / "jobs").glob("*.json"):
+            self.assertNotIn(SECRET, record.read_text())
+
+    def test_the_named_routes_refuse_a_project_and_a_bad_name(self):
+        (self.home / "projects.toml").write_text('[projects."app"]\nurl = "git@github.com:me/app.git"\n')
+        status, body, _ = self.request("POST", "/api/git-tokens", {"name": "app", "token": SECRET})
+        self.assertEqual(status, 400)
+        self.assertIn("its page", body["error"])
+        for name in ("Work", "-x", "a/b", ""):
+            with self.subTest(name=name):
+                status, _, _ = self.request("POST", "/api/git-tokens", {"name": name, "token": SECRET})
+                self.assertEqual(status, 400)
+        status, _, _ = self.request("DELETE", "/api/git-tokens/app")
+        self.assertEqual(status, 400)
+        self.assertEqual(self.jobs.all(), [])
+
+    def test_a_named_token_is_sent_taken_out_and_removed(self):
+        for path, body, line in (
+                ("/api/git-tokens/work/push", {"sandboxes": ["lab", "sbx-api"]}, "ARGS git-token --name=work --push=lab --push=api"),
+                ("/api/git-tokens/work/drop", {"sandboxes": ["lab"]}, "ARGS git-token --name=work --drop=lab")):
+            with self.subTest(path=path):
+                status, reply, _ = self.request("POST", path, body)
+                self.assertEqual(status, 200, reply)
+                j = self.wait_job(reply["job"]["id"])
+                self.assertIn(line, j["lines"])
+                self.assertIn("STDIN 0", j["lines"])
+                status, _, _ = self.request("POST", path, {"sandboxes": []})
+                self.assertEqual(status, 400)
+        status, reply, _ = self.request("DELETE", "/api/git-tokens/work")
+        self.assertEqual(status, 200, reply)
+        self.assertIn("ARGS git-token --name=work --remove", self.wait_job(reply["job"]["id"])["lines"])
+
     def test_one_job_at_a_time_on_one_sandbox(self):
         slow = Jobs(self.home / "slow", sbx_argv=[sys.executable, "-c", "import time; time.sleep(2)"])
         self.ctx.jobs = slow

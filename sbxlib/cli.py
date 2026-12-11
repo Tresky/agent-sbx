@@ -784,24 +784,45 @@ def _named_git(runner: Runner, name: str) -> "NamedGit":
     return NamedGit(name, access.host, access.username, token)
 
 
-def _list_git_tokens(cfg: Config, runner: Runner, api) -> int:
-    """Every stored git token, by name, and the sandboxes that hold it."""
+class StoredGit(NamedTuple):
+    """One git token that a bindings file names: a project's, or a named one."""
+    name: str
+    host: str
+    stored: bool           # its item is in the secret store
+    own_command: bool      # the binding names a command of its own, not the secret store
+    sandboxes: list[str]   # the hostnames that hold it
+
+
+def _stored_git_tokens(runner: Runner, boxes) -> list[StoredGit]:
+    """Every git token in a bindings file, and the sandboxes that hold it. A
+    token names no repository, so nothing here says which repositories it reads."""
     users: dict[str, list[str]] = {}
-    try:
-        for box in _pve(cfg, runner, api).sandboxes():
-            for token in box.git_tokens:
-                users.setdefault(token, []).append(box.hostname)
-            if box.project:
-                users.setdefault(box.project, []).append(box.hostname)
-    except (ConfigError, PveError, CommandError):  # the list must work without the host
-        pass
-    rows = [("TOKEN", "HOST", "STORED", "SANDBOXES")]
+    for box in boxes:
+        for token in box.git_tokens:
+            users.setdefault(token, []).append(box.hostname)
+        if box.project:
+            users.setdefault(box.project, []).append(box.hostname)
+    out = []
     for path in sorted((state_dir() / "bindings").glob("*.toml")):
         git = inputs_mod.load_bindings(path).git
-        if git is not None:
-            stored = secretstore.exists(runner, gittoken.keychain_service(path.stem), "sbx")
-            mine = users.get(git_token_tag(path.stem)[len(GIT_TOKEN_TAG):], [])
-            rows.append((path.stem, git.host, "yes" if stored else "no", ", ".join(mine) or "-"))
+        if git is None:
+            continue
+        service = gittoken.keychain_service(path.stem)
+        out.append(StoredGit(path.stem, git.host, secretstore.exists(runner, service, "sbx"),
+                             git.token_command != secretstore.command(service),
+                             users.get(git_token_tag(path.stem)[len(GIT_TOKEN_TAG):], [])))
+    return out
+
+
+def _list_git_tokens(cfg: Config, runner: Runner, api) -> int:
+    """Every stored git token, by name, and the sandboxes that hold it."""
+    try:
+        boxes = list(_pve(cfg, runner, api).sandboxes())
+    except (ConfigError, PveError, CommandError):  # the list must work without the host
+        boxes = []
+    rows = [("TOKEN", "HOST", "STORED", "SANDBOXES")]
+    for t in _stored_git_tokens(runner, boxes):
+        rows.append((t.name, t.host, "yes" if t.stored else "no", ", ".join(t.sandboxes) or "-"))
     if len(rows) == 1:
         print("no git tokens; sbx git-token --name <token> stores one")
         return 0
