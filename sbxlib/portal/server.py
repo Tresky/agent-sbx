@@ -65,6 +65,14 @@ class Portal(ThreadingHTTPServer):
     def url(self) -> str:
         return f"http://127.0.0.1:{self.port}/?t={self.token}"
 
+    def handle_error(self, request, client_address):
+        # A browser drops a kept-alive connection when it likes (a reload, a
+        # closed tab), often with a reset. The portal did nothing wrong, so the
+        # terminal shows no traceback for it. Any other error still prints one.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
 
 class Handler(BaseHTTPRequestHandler):
     server: Portal

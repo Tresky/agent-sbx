@@ -2,6 +2,7 @@
 the rule that no secret reaches a job's record or a reply."""
 import datetime as dt
 import http.client
+import io
 import json
 import os
 import sys
@@ -110,6 +111,21 @@ class PortalTest(unittest.TestCase):
                 return j
             time.sleep(0.05)
         self.fail("the job did not end")
+
+    def test_a_dropped_connection_prints_no_traceback(self):
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            for exc in (ConnectionResetError(54, "Connection reset by peer"), BrokenPipeError(32, "Broken pipe")):
+                try:
+                    raise exc
+                except OSError:
+                    self.server.handle_error(None, ("127.0.0.1", 52986))
+            self.assertEqual(err.getvalue(), "")
+            try:
+                raise ValueError("a real fault")
+            except ValueError:
+                self.server.handle_error(None, ("127.0.0.1", 52986))
+        self.assertIn("ValueError: a real fault", err.getvalue())
 
     # --- the locks ---
     def test_no_cookie_is_refused(self):
