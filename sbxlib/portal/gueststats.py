@@ -26,7 +26,10 @@ KEEP = 90.0      # seconds: an older answer is shown until a new one comes, up t
 WAIT = 3.0       # seconds: the first read of a sandbox holds the request this long at most
 TIMEOUT = 10.0   # seconds: one read
 FIELDS = ("MemTotal", "MemAvailable", "Cached", "Buffers", "SReclaimable", "Shmem")
-COMMAND = "cat /proc/meminfo; echo ==sbx:df; df -B1 --output=size,used,avail / | tail -n 1"
+# The login shell of a sandbox is zsh. zsh reads a bare word that starts with
+# "=" as the path of a command, and stops the line when there is none, so the
+# marker is in quotes.
+COMMAND = "cat /proc/meminfo; printf '==sbx:df\\n'; df -B1 --output=size,used,avail / | tail -n 1"
 
 
 def parse(text: str) -> dict:

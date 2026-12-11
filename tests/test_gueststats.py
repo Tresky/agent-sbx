@@ -1,5 +1,7 @@
 """gueststats.py: the guest's own memory and disk figures, for the portal's bars."""
 import os
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -33,6 +35,15 @@ class ParseTest(unittest.TestCase):
         text = "MemTotal: 1000 kB\nMemAvailable: 100 kB\nCached: 5000 kB\n"
         got = gueststats.parse_meminfo(text)
         self.assertEqual((got["used"], got["cache"]), (900 * 1024, 100 * 1024))
+
+    @unittest.skipUnless(shutil.which("zsh"), "no zsh")
+    def test_zsh_runs_the_whole_command(self):
+        # The login shell of a sandbox is zsh. A bare "==sbx:df" made zsh stop
+        # the line, so the bars lost the guest's figures. Off Linux, the cat
+        # and the df fail, but the marker must still come out.
+        done = subprocess.run(["zsh", "-f", "-c", gueststats.COMMAND], capture_output=True, text=True)
+        self.assertIn("==sbx:df\n", done.stdout)
+        self.assertNotIn("not found", done.stderr)
 
     def test_a_wrong_reply_gives_none(self):
         for text in ("", "MemTotal: 1000 kB\n", "MemTotal: 1000 kB\nMemAvailable: 2000 kB\n", "Traceback"):
