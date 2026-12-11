@@ -277,6 +277,47 @@ class PortalTest(unittest.TestCase):
         self.assertIsNone(row["previews"])
         self.assertFalse(body["mac"]["previews"]["set_up"])
 
+    # --- the Shared files page ---
+    LISTING = json.dumps({"exists": True, "total": 3, "server": "active", "entries": [
+        {"name": "map.png", "dir": False, "size": 2048, "mtime": 1700000000, "link": "/home/dev/out/map.png"},
+        {"name": "../escape", "dir": False},
+        {"name": "my report.html", "dir": False, "size": 10, "mtime": 1700000000, "link": None}]})
+
+    def test_shares_lists_each_file_with_its_address(self):
+        self.ctx.runner = self.ssh_runner([("python3 -", self.LISTING)])
+        status, body, _ = self.request("GET", "/api/shares")
+        self.assertEqual(status, 200, body)
+        (box,) = body["sandboxes"]
+        self.assertEqual((box["name"], box["url"], box["server"], box["ask"]),
+                         ("lab", "http://sbx-lab.sbx.internal:7777/", "active", False))
+        self.assertEqual([(e["name"], e["kind"], e["url"]) for e in box["entries"]], [
+            ("map.png", "image", "http://sbx-lab.sbx.internal:7777/map.png"),
+            ("my report.html", "page", "http://sbx-lab.sbx.internal:7777/my%20report.html")])
+        (probe,) = [c for c in self.commands if c[0] == "ssh"]
+        self.assertEqual(probe[-1], "python3 -", "the program goes on stdin")
+
+    def test_one_sandbox_shares_and_a_text_preview(self):
+        self.ctx.runner = self.ssh_runner([("python3 -", self.LISTING), ("head -c", "a,b\n1,2\n")])
+        status, body, _ = self.request("GET", "/api/sandboxes/lab/shares")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(len(body["entries"]), 2)
+        status, body, _ = self.request("GET", "/api/sandboxes/lab/shares/text?file=my%20data.csv")
+        self.assertEqual((status, body), (200, {"text": "a,b\n1,2\n", "truncated": False}))
+        self.assertIn("~/share/'my data.csv'", self.commands[-1][-1])
+        for bad_name in ("../.ssh/id_ed25519", ".env", ""):
+            with self.subTest(name=bad_name):
+                status, _, _ = self.request("GET", f"/api/sandboxes/lab/shares/text?file={bad_name}")
+                self.assertEqual(status, 400)
+
+    def test_the_page_may_show_shared_files_and_nothing_else_from_outside(self):
+        status, _, resp = self.request("GET", "/static/app.js")
+        policy = resp.getheader("Content-Security-Policy")
+        self.assertIn("frame-src https://*.sbx.internal:7777 http://*.sbx.internal:7777;", policy)
+        self.assertIn("img-src 'self' data: https://*.sbx.internal:7777 http://*.sbx.internal:7777;", policy)
+        self.assertIn("script-src 'self';", policy)
+        self.assertIn("connect-src 'self';", policy)
+        self.assertIn("frame-src 'none'", server.csp("bad domain;script-src *"))
+
     def test_upgrades_marks_the_tools_the_pins_and_the_sbx_files_that_are_behind(self):
         from sbxlib import runtime
         from tests.test_upgrades import fake_fetch

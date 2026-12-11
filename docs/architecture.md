@@ -720,8 +720,9 @@ mise's shims need no hook: they read the version files at each call.
 ## The portal
 
 `sbx web` (`sbxlib/portal/`) starts a web server that uses the standard
-library only. The page is static files with no build step, and it loads
-nothing from outside the portal.
+library only. The page is static files with no build step. It loads nothing
+from outside the portal, except the shared files of the sandboxes (see "The
+Shared files page" below).
 
 **Reads and changes.** A read calls `sbxlib` directly and returns JSON. A
 change runs `bin/sbx` as a job (`jobs.py`): a child process whose output the
@@ -754,6 +755,29 @@ must not drive it. The server has four locks:
 
 The Content-Security-Policy permits the portal's own script and style only.
 The page puts each text from the server into the DOM as text, never as HTML.
+
+**The Shared files page** (`sbxlib/shares.py`) lists the `~/share` folder of
+each running sandbox, with one SSH call each. An agent writes what is in that
+folder, and it can change what its sandbox prints. So the portal applies
+these rules:
+
+- **The portal checks each entry.** It drops a name with a `/`, a control
+  character or a leading dot, which `sbx-files` does not serve. It makes each
+  address itself, from the name.
+- **The browser loads a file straight from the sandbox.** The policy lets
+  port 7777 of the sandboxes' domain into an `<img>`, a `<video>`, an
+  `<audio>` and a frame, and into nothing else. A script, a style or a fetch
+  from there is still refused.
+- **A page shows in a sandboxed frame.** The frame has
+  `sandbox="allow-scripts"`, so the page runs in an origin of its own. It has
+  no forms, no popups and no top navigation, and it cannot reach the portal's
+  window or its cookie. A dialog over the frame names the sandbox and the
+  address, so the page does not pass for the portal.
+- **A text comes over SSH.** A browser downloads a `.csv` or a `.md` that a
+  frame opens, so the portal reads the first 256 KB with `head -c` and shows
+  it as text.
+- **A PDF opens in a tab of its own.** A browser shows no PDF in a sandboxed
+  frame, and the portal does not frame one without the sandbox attribute.
 
 **A template import** has two steps. The first step returns the full text of
 each file. The second step writes the files only when their digest is the
@@ -1379,6 +1403,10 @@ dependencies):
   card's splits, leaves, home and Docker sizes against a fake `du`
   (`tests/test_guesttop.py`), and its route, its cache and its errors
   (`tests/test_portal.py`);
+- the Shared files page: the probe against a real folder, the checks of each
+  entry that an agent could print, and the text command
+  (`tests/test_shares.py`); the routes and the policy that lets port 7777
+  into an image or a frame only (`tests/test_portal.py`);
 - the secret store (`tests/test_secretstore.py`).
 
 **Behaviour tests** (Docker):

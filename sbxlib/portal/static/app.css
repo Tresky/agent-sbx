@@ -445,3 +445,27 @@ pre.log .l-dim { color: #7f8896; }
 .live.off { background: var(--text-3); animation: none; }
 @keyframes pulse { 50% { opacity: .35; } }
 .mem-row.docker { grid-template-columns: minmax(0, 1fr) auto 68px; }
+
+/* --- shared files ------------------------------------------------------------------------ */
+.share-notes { display: grid; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+td.share-thumb-cell { width: 60px; padding-right: 0; }
+.share-thumb { width: 44px; height: 44px; padding: 0; display: grid; place-items: center; overflow: hidden;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; color: var(--text-3); }
+.share-thumb:disabled { cursor: default; }
+.share-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.share-kind { display: grid; place-items: center; width: 100%; height: 100%; color: var(--text-3); }
+.share-kind svg { width: 20px; height: 20px; }
+td.share-url { max-width: 420px; }
+td.share-url > span { display: inline-block; max-width: calc(100% - 34px); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; vertical-align: middle; color: var(--text-2); }
+.share-source { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--text-3); }
+.share-source svg { width: 14px; height: 14px; }
+.share-source .mono { word-break: break-all; color: var(--text-2); }
+.share-full { display: block; max-width: 100%; max-height: 70vh; margin: 0 auto; border-radius: 6px; }
+.share-frame { width: 100%; height: 70vh; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+pre.share-text { max-height: 70vh; overflow: auto; margin: 0; }
+.share-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.share-mini { display: grid; gap: 8px; }
+.share-mini-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.share-mini-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-sm { margin-top: 8px; }

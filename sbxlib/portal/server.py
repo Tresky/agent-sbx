@@ -13,7 +13,10 @@ be able to drive it. Four locks:
      portal and a JSON body. A form on another site can send neither.
 
 The page itself loads nothing from outside: no CDN, no font service. The
-Content-Security-Policy says so to the browser too.
+Content-Security-Policy says so to the browser too. The one exception is the
+shared files of the sandboxes (port 7777 of the sandboxes' domain): the Shared
+files page shows them in an <img>, a <video> or an <audio>, and in a frame
+that the page sandboxes. No script of the portal's own origin comes from there.
 """
 from __future__ import annotations
 
@@ -23,6 +26,7 @@ import http.client
 import json
 import mimetypes
 import os
+import re
 import secrets
 import signal
 import socket
@@ -34,15 +38,33 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..config import state_dir
+from ..config import ConfigError, state_dir
+from ..runtime import FILES_PORT
 from . import api
 from .jobs import Busy, Jobs
 
 STATIC = Path(__file__).resolve().parent / "static"
 STATIC_FILES = {"index.html", "app.js", "app.css", "icon.svg"}
 MAX_BODY = 2_000_000
-CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
-       "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+_DOMAIN_RE = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+
+
+def csp(domain: str | None = None) -> str:
+    """The page's policy. With the sandboxes' domain, port FILES_PORT of each
+    sandbox may fill an image, a medium or a frame: the shared files. The
+    page gives each frame a `sandbox` attribute, so a page from there runs in
+    an origin of its own, with no way to the portal's cookie or its window."""
+    files = ""
+    domain = (domain or "").lower()
+    if _DOMAIN_RE.fullmatch(domain):
+        files = f" https://*.{domain}:{FILES_PORT} http://*.{domain}:{FILES_PORT}"
+    shown = files.strip() or "'none'"
+    return (f"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:{files}; "
+            f"media-src {shown}; frame-src {shown}; connect-src 'self'; "
+            "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+
+
+CSP = csp()
 
 
 def portal_dir() -> Path:
@@ -74,6 +96,10 @@ class Portal(ThreadingHTTPServer):
         self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         self.origins = {f"http://{h}" for h in self.hosts}
         self.cookie = f"sbx_portal_{self.port}"
+        try:
+            self.csp = csp(ctx.cfg().domain)
+        except (ConfigError, OSError, ValueError):
+            self.csp = CSP   # no settings yet: no shared files to show
 
     def server_bind(self):
         # On macOS, SO_REUSEADDR also lets 127.0.0.1 and the port bind beside a
@@ -110,7 +136,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Content-Security-Policy", CSP)
+        self.send_header("Content-Security-Policy", self.server.csp)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "DENY")
@@ -248,7 +274,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Content-Security-Policy", self.server.csp)
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Connection", "close")

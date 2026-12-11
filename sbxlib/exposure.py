@@ -101,21 +101,22 @@ def sandbox_row(box, cfg, *, sidecar: bool, snapshots: int | None, probe: str | 
 
 
 def _assess(row: dict, rex: bool) -> tuple[list[dict], str]:
-    """The findings, each with a level, and the highest level of the row."""
+    """The findings, each with a level, and the highest level of the row. A
+    finding that a tab of the sandbox's page shows names that tab."""
     notes = []
 
-    def note(level, text):
-        notes.append({"level": level, "text": text})
+    def note(level, text, tab=None):
+        notes.append({"level": level, "text": text, "tab": tab})
 
     agent = row["profile"] == "agent"
     if row["login"]:
         if agent:
             note("high", "A full claude.ai login is in this agent sandbox, where the agent can read it. "
-                         "It can make API keys on your organization.")
+                         "It can make API keys on your organization.", "remote")
         else:
-            note("medium", "A full claude.ai login is in this sandbox. It can make API keys on your organization.")
+            note("medium", "A full claude.ai login is in this sandbox. It can make API keys on your organization.", "remote")
         if row["rc"] == "active":
-            note("medium", "Remote Control runs: a person in your claude.ai account can run commands here.")
+            note("medium", "Remote Control runs: a person in your claude.ai account can run commands here.", "remote")
     if row["previews"]:
         note("medium", f"{len(row['previews'])} public preview(s) behind Cloudflare Access.")
     if agent and row["claude_token"] == "vm":
@@ -123,9 +124,9 @@ def _assess(row: dict, rex: bool) -> tuple[list[dict], str]:
     if agent and row["git"] == "vm" and row["git_tokens"]:
         note("medium", "The git tokens are in the VM, where the agent can read them.")
     if row["share"]:
-        note("low", f"sbx-files serves {row['share']} item(s) in ~/share to your tailnet.")
+        note("low", f"sbx-files serves {row['share']} item(s) in ~/share to your tailnet.", "files")
     if row["ports"]:
-        note("low", f"{len(row['ports'])} port(s) reachable from your tailnet.")
+        note("low", f"{len(row['ports'])} port(s) reachable from your tailnet.", "ports")
     if agent and rex:
         note("low", "Keep Remote Control off in the Rex apps that connect here; sbx cannot read that switch.")
     if row["login"] and row["snapshots"]:

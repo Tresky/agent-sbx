@@ -58,6 +58,8 @@ class ExposureTest(unittest.TestCase):
         r = self.row(probe=probe(login=False, rc="inactive"))
         self.assertFalse(r["login"])
         self.assertEqual(r["level"], "low")    # the ports and ~/share only
+        # Each of the two findings names the tab of the sandbox's page that shows it.
+        self.assertEqual({n["tab"] for n in r["notes"]}, {"ports", "files"})
 
     def test_a_token_in_an_agent_vm_and_a_preview_are_medium(self):
         r = self.row(Sandbox(vmid=1, hostname="sbx-lab", node="pve", status="running",

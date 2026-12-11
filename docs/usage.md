@@ -239,6 +239,11 @@ sbx files lab                       open the listing of ~/share in the browser
   your tailnet's members. The public internet does not. Only `sbx publish`
   makes a public hostname.
 - Dotfiles are hidden. They are not listed, and a request for one gets a 404.
+- The portal's Shared files page lists the files of every running sandbox,
+  with their addresses, and shows a preview of each. A page shows in a frame
+  that cannot reach the portal. A PDF opens in a new tab. The page of each
+  sandbox has the same list in its Shared files tab, and the first files on
+  its Overview tab. On the Exposure page, the `~/share` count opens that tab.
 - Claude Code in the sandbox knows `sbx-share` from its notes
   ([The notes for Claude Code](#the-notes-for-claude-code)). Ask it to show
   you a file, and it gives you the URL.
@@ -729,13 +734,14 @@ The portal has these pages:
 | Page | What you do there |
 |---|---|
 | Overview | See the sandboxes, the templates, the Claude token and the checks of this Mac. |
-| Sandboxes | Make, start, stop, snapshot and destroy sandboxes. Each sandbox has tabs for its facts and charts, its listening ports, its system, its logs, its snapshots, its Remote Control, its Proxmox configuration and its Proxmox tasks. |
+| Sandboxes | Make, start, stop, snapshot and destroy sandboxes. Each sandbox has tabs for its facts and charts, its listening ports, its shared files, its system, its logs, its snapshots, its Remote Control, its Proxmox configuration and its Proxmox tasks. |
+| Shared files | See the files in `~/share` of each running sandbox, with the address of each. Copy an address, open the file, or see a preview of an image, a page, a folder, a text, a video or a sound. See [Share files](#share-files). |
 | Templates | See each template and its versions. Edit a local definition, export or import a template, and see the components. |
 | Projects | See each project's recipe, inputs, bindings and sandboxes. Store or remove its git token, and install it into a sandbox that runs already. |
 | Tokens | Store, send or remove the Claude token. See each git token, a project's or a [named one](#a-sandbox-for-several-repositories), and the sandboxes that hold it. Add, replace, send, take out or remove a named token. A repository with no token of its own is normal: a named token can cover it. |
 | Upgrades | See what is behind: each template's pins against the newest releases (Odin, its wgpu-native, premake, Go), the tools in each running sandbox, the sbx files that `sbx update` would write, and herdr on this Mac. Rebuild a template in Terminal, or update a sandbox's sbx files. |
 | Previews | See every published address, and who may open each. Change who may open one, or withdraw it. Add, change and remove the policies (the people). Before previews are set up, it shows the steps, and it runs `sbx cloudflare-setup` in Terminal, which asks for the token there. |
-| Exposure | See what reaches out of each sandbox: a claude.ai login, the public previews, the ports on your tailnet, the files in `~/share`. See where its Claude token and git tokens are, and how many snapshots hold a copy of the disk. |
+| Exposure | See what reaches out of each sandbox: a claude.ai login, the public previews, the ports on your tailnet, the files in `~/share`. See where its Claude token and git tokens are, and how many snapshots hold a copy of the disk. Each count of ports or shared files opens the tab of the sandbox that lists them. |
 | Checks | Run the checks of `sbx doctor`, and the isolation test. |
 | Activity | See each change that the portal made, with the full output. |
 | Settings | Change the Mac settings in `config.toml`. See the host settings. |

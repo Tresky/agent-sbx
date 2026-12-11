@@ -30,7 +30,7 @@ from pathlib import Path
 
 from .. import backends as backends_mod, claudetoken, cli, doctor, exposure as exposure_mod, gittoken, \
     guesttop, herdr as herdr_mod, names, previews as previews_mod, remotecontrol, rex as rex_mod, runtime, \
-    secretstore, upgrades as upgrades_mod
+    secretstore, shares as shares_mod, upgrades as upgrades_mod
 from .. import projects as projects_mod
 from .. import templates as templates_mod
 from ..config import (_ENV_MAP, DEFAULTS_ENV, REPO_ROOT, Config, ConfigError, load as load_config,
@@ -1023,6 +1023,80 @@ def exposure(ctx: Context, req) -> dict:
     return out
 
 
+# --- shared files -----------------------------------------------------------------
+#
+# The files in each sandbox's ~/share, which sbx-files serves on port 7777 to
+# the devices of the tailnet. The browser loads an image or a page straight
+# from the sandbox: the CSP (server.py) lets that port of the sandboxes'
+# domain into an <img>, a <video> and a sandboxed frame, and nothing else.
+
+def _shares_of(ctx: Context, cfg: Config, box: Sandbox) -> dict:
+    done = _vm(ctx, box).run("python3 -", input=shares_mod.PROBE.encode(), check=False)
+    if done.code == 255:
+        raise VmError(f"{box.hostname} does not answer on SSH")
+    try:
+        return shares_mod.parse(done.stdout, shares_mod.base_url(_url_of(cfg, box.hostname)))
+    except shares_mod.ShareError as exc:
+        raise VmError(f"{box.hostname}: {exc}") from None
+
+
+def _shares_row(cfg: Config, box: Sandbox, sidecar: bool) -> dict:
+    # A sandbox with a sidecar in "ask" mode serves port 7777 only after an approval.
+    return {"name": box.hostname[4:], "status": box.status, "profile": box.profile,
+            "url": shares_mod.base_url(_url_of(cfg, box.hostname)),
+            "ask": sidecar and cfg.sidecar_ports == "ask"}
+
+
+def shares(ctx: Context, req) -> dict:
+    """The shared files of every running sandbox, side by side."""
+    cfg = ctx.cfg()
+    out: dict = {"errors": {}, "sandboxes": []}
+    boxes, sidecars = [], {}
+    try:
+        pve = ctx.pve(cfg)
+        boxes, sidecars = pve.sandboxes(), pve.sidecars()
+    except PveError as exc:
+        out["errors"]["pve"] = str(exc)
+    got = _each_running(boxes, lambda b: _shares_of(ctx, cfg, b))
+    for box in boxes:
+        result, err = got.get(box.hostname, (None, None))
+        out["sandboxes"].append({**_shares_row(cfg, box, box.hostname in sidecars), "error": err, **(result or {})})
+    return out
+
+
+def sandbox_shares(ctx: Context, req, name: str) -> dict:
+    box = _box(ctx, name)
+    if box.status != "running":
+        raise HttpError(409, f"{box.hostname} is {box.status}; start it first")
+    cfg = ctx.cfg()
+    try:
+        result = _shares_of(ctx, cfg, box)
+    except VmError as exc:
+        raise HttpError(502, str(exc)) from None
+    return {**_shares_row(cfg, box, box.hostname in ctx.pve(cfg).sidecars()), **result}
+
+
+def share_text(ctx: Context, req, name: str) -> dict:
+    """The start of a text file in ~/share, as text: a browser downloads a .csv
+    or a .md that a frame opens, and the page shows text with no markup."""
+    box = _box(ctx, name)
+    try:
+        command = shares_mod.text_command(req.query.get("file"))
+    except shares_mod.ShareError as exc:
+        raise bad(str(exc)) from None
+    done = _vm(ctx, box).run(command, check=False) if box.status == "running" else None
+    if done is None:
+        raise HttpError(409, f"{box.hostname} is {box.status}; start it first")
+    if done.code == 255:
+        raise HttpError(502, f"{box.hostname} does not answer on SSH")
+    if done.code != 0:
+        raise HttpError(404, f"{box.hostname}: {done.stderr.strip()[-300:] or 'the file cannot be read'}")
+    try:
+        return shares_mod.text_reply(done.stdout)
+    except shares_mod.ShareError as exc:
+        raise bad(str(exc)) from None
+
+
 # --- previews -------------------------------------------------------------------
 #
 # The portal stays on this Mac. Cloudflare Access guards each published
@@ -1846,6 +1920,8 @@ ROUTES = [
     ("GET", rf"/api/sandboxes/{_N}", sandbox),
     ("DELETE", rf"/api/sandboxes/{_N}", destroy),
     ("GET", rf"/api/sandboxes/{_N}/ports", ports),
+    ("GET", rf"/api/sandboxes/{_N}/shares", sandbox_shares),
+    ("GET", rf"/api/sandboxes/{_N}/shares/text", share_text),
     ("GET", rf"/api/sandboxes/{_N}/system", system),
     ("GET", rf"/api/sandboxes/{_N}/memory", memory),
     ("GET", rf"/api/sandboxes/{_N}/cpu", cpu),
@@ -1887,6 +1963,7 @@ ROUTES = [
     ("POST", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token", git_token_set),
     ("DELETE", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token", git_token_remove),
     ("POST", r"/api/projects/(?P<name>[A-Za-z0-9][A-Za-z0-9._-]{0,99})/git-token/push", git_token_push),
+    ("GET", r"/api/shares", shares),
     ("GET", r"/api/git-tokens", git_tokens),
     ("POST", r"/api/git-tokens", git_token_named_set),
     ("DELETE", r"/api/git-tokens/(?P<name>[a-z0-9][a-z0-9._-]{0,62})", git_token_named_remove),

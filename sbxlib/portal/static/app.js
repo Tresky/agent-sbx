@@ -60,6 +60,10 @@ const ICONS = {
   up: '<circle cx="12" cy="12" r="9"/><path d="M12 16V8M8 12l4-4 4 4"/>',
   shield: '<path d="M12 3 4 6v6c0 4.5 3.4 8.3 8 9 4.6-.7 8-4.5 8-9V6z"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
+  share: '<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="m8.3 13.3 7.4 4.4M15.7 6.3l-7.4 4.4"/>',
+  file: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z"/><path d="M14 3v5h5"/>',
+  image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>',
+  eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
 };
 
 function icon(name) {
@@ -691,6 +695,7 @@ const ROUTES = [
   [/^\/templates\/([a-z][a-z0-9-]*)$/, pageTemplate],
   [/^\/projects$/, pageProjects],
   [/^\/projects\/([^/]+)$/, pageProject],
+  [/^\/shares$/, pageShares],
   [/^\/tokens$/, pageTokens],
   [/^\/upgrades$/, pageUpgrades],
   [/^\/exposure$/, pageExposure],
@@ -747,6 +752,7 @@ function page(main, { title, sub, crumbs, actions }, ...content) {
 const NAV = [
   ["overview", "#/", "Overview", "home"],
   ["sandboxes", "#/sandboxes", "Sandboxes", "box"],
+  ["shares", "#/shares", "Shared files", "share"],
   ["templates", "#/templates", "Templates", "layers"],
   ["projects", "#/projects", "Projects", "folder"],
   ["tokens", "#/tokens", "Tokens", "key"],
@@ -1108,6 +1114,7 @@ function sandboxMenu(b, after) {
   const running = b.status === "running";
   return menu([
     running && { label: "Open a shell in Terminal", icon: "terminal", run: () => inTerminal(["ssh", b.name]) },
+    running && { label: "Shared files", icon: "share", run: () => go(`#/sandboxes/${b.name}/files`) },
     !running && { label: "Start", icon: "play", run: powerAction(b, "start", after) },
     running && { label: "Shut down", icon: "power", run: powerAction(b, "shutdown", after) },
     running && { label: "Reboot", icon: "refresh", run: powerAction(b, "reboot", after) },
@@ -1135,7 +1142,7 @@ function snapshotDialog(b, after) {
 
 // --- pages: one sandbox --------------------------------------------------------------
 
-const SB_TABS = [["", "Overview"], ["ports", "Ports"], ["system", "System"], ["logs", "Logs"], ["snapshots", "Snapshots"],
+const SB_TABS = [["", "Overview"], ["ports", "Ports"], ["files", "Shared files"], ["system", "System"], ["logs", "Logs"], ["snapshots", "Snapshots"],
   ["remote", "Remote Control"], ["config", "Config"], ["tasks", "Tasks"]];
 
 async function pageSandbox(main, [name, tab]) {
@@ -1184,6 +1191,7 @@ async function pageSandbox(main, [name, tab]) {
   const tabs = {
     "": () => sbOverview(tabBody, d, reload),
     ports: () => need("its ports") || sbPorts(tabBody, b),
+    files: () => need("its shared files") || sbShares(tabBody, b),
     system: () => need("its system") || sbSystem(tabBody, b),
     logs: () => need("its logs") || sbLogs(tabBody, b),
     snapshots: () => sbSnapshots(tabBody, d, reload),
@@ -1234,7 +1242,7 @@ function sbOverview(el, d, reload) {
 
   add(el, h("div", { class: "grid", style: "grid-template-columns:minmax(0,1fr) minmax(0,1fr)" },
     card("Facts", facts),
-    h("div", {}, card("The last hour", metrics), card("Reach it", reach))));
+    h("div", {}, card("The last hour", metrics), card("Reach it", reach), shareSummary(b))));
 }
 
 // Proxmox keeps the history of its own figure only, and that figure counts the
@@ -1953,6 +1961,141 @@ async function pageProject(main, [name]) {
     h("td", {}, expiryText(b)))), { empty: "No sandbox of this project." }), { flush: true, class: "mt" }));
 }
 
+// --- pages: shared files -------------------------------------------------------------------
+
+// The files in ~/share of each sandbox (sbxlib/shares.py gives each its kind).
+// An agent writes what is there, so nothing from a sandbox runs in the portal:
+// an image comes straight from the sandbox into an <img>, a page or a folder
+// into a frame with a `sandbox` attribute (an origin of its own, no way to the
+// portal), a medium into <video> or <audio>, and a text over SSH, as text. A
+// PDF opens in a new tab: a browser shows none in a sandboxed frame.
+const SHARE_KIND = { image: ["image", "image"], page: ["web page", "file"], pdf: ["PDF", "file"], video: ["video", "play"],
+  audio: ["audio", "play"], text: ["text", "file"], folder: ["folder", "folder"], other: ["file", "file"] };
+const SHARE_PREVIEW = new Set(["image", "page", "folder", "video", "audio", "text"]);
+const outLink = (url, attrs, ...kids) => h("a", { ...attrs, href: url, target: "_blank", rel: "noopener noreferrer", referrerpolicy: "no-referrer" }, ...kids);
+
+async function pageShares(main) {
+  const r = await GET("/api/shares");
+  const live = r.sandboxes.filter((s) => s.status === "running" && !s.error);
+  const full = live.filter((s) => s.entries.length);
+  const rest = r.sandboxes.filter((s) => !full.includes(s));
+  const files = full.reduce((n, s) => n + s.total, 0);
+  page(main, { title: "Shared files", sub: full.length ? `${files} file(s) in ${full.length} sandbox(es). sbx-files serves the ~/share folder of each sandbox on port 7777, to the devices of your tailnet.`
+      : "sbx-files serves the ~/share folder of each sandbox on port 7777, to the devices of your tailnet.",
+    actions: [btn("Refresh", () => render(), { icon: "refresh" })] },
+  r.errors.pve ? banner("warn", "Proxmox does not answer, so the portal cannot list the sandboxes: ", r.errors.pve) : null,
+  full.length ? full.map((s) => shareCard(s, { title: true })) :
+    card(null, h("div", { class: "empty" }, "No sandbox shares a file yet. In a sandbox, ", h("code", {}, "sbx-share report.html"),
+      " puts a file in ~/share and prints its address. Claude Code in the sandbox knows the command."), { class: "mt" }),
+  rest.length ? card("Other sandboxes", table(["Sandbox", "~/share"], rest.map((s) => h("tr", {},
+    h("td", {}, h("a", { href: `#/sandboxes/${s.name}/files` }, s.name)),
+    h("td", { class: "small" }, s.status !== "running" ? h("span", { class: "dim" }, `${s.status}: start it to see its files`)
+      : s.error ? pill(s.error, "warn") : h("span", { class: "dim" }, s.exists ? "empty" : "no ~/share folder yet"))))),
+  { flush: true, class: "mt" }) : null);
+}
+
+async function sbShares(el, b) {
+  const s = await GET(`/api/sandboxes/${b.name}/shares`);
+  return shareCard(s, { empty: "~/share is empty. In the sandbox, `sbx-share <file>` puts a file there and prints its address." });
+}
+
+// The overview's card: the first files of ~/share. It loads after the page,
+// so one slow SSH call does not hold up the facts and the charts.
+function shareSummary(b) {
+  const MAX = 5;
+  const tab = `#/sandboxes/${b.name}/files`;
+  const body = h("div", { class: "small muted" }, b.status === "running" ? "Asking the sandbox…" : `Start ${b.name} to see the files in ~/share.`);
+  const c = card("Shared files", body, { actions: h("a", { class: "btn small", href: tab }, "See all") });
+  if (b.status !== "running") return c;
+  GET(`/api/sandboxes/${b.name}/shares`).then((s) => {
+    const shown = s.entries.slice(0, MAX);
+    add(clear(body),
+      shown.length ? h("div", { class: "share-mini" }, shown.map((e) => h("div", { class: "share-mini-row" }, shareThumb(s, e),
+        h("div", { class: "share-mini-name" }, outLink(e.url, {}, h("b", {}, e.name)),
+          h("div", { class: "small dim" }, SHARE_KIND[e.kind][0], " · ", ago(e.mtime))),
+        copyBtn(e.url))))
+        : h("div", {}, "~/share is empty. In the sandbox, ", h("code", {}, "sbx-share <file>"), " puts a file there and prints its address."),
+      s.total > shown.length ? h("div", { class: "mt-sm" }, h("a", { href: tab }, `${s.total - shown.length} more in the Shared files tab`)) : null,
+      s.server !== "active" ? h("div", { class: "mt-sm" }, pill(`sbx-files is ${s.server || "not running"}`, "warn")) : null);
+    body.className = "";
+  }).catch((e) => add(clear(body), `The portal could not list ~/share: ${e.message}`));
+  return c;
+}
+
+function shareCard(s, { title = false, empty } = {}) {
+  const notes = [
+    s.server && s.server !== "active" ? banner("warn", `sbx-files is ${s.server || "not running"} in ${s.name}, so the addresses do not answer. `,
+      `Run \`sbx update ${s.name}\`, or in the sandbox: systemctl --user enable --now sbx-files`) : null,
+    s.ask ? h("div", { class: "small muted" }, "Its sidecar asks before it opens a port: approve port 7777 one time, or the addresses and the previews do not load.") : null,
+    s.total > s.entries.length ? h("div", { class: "small muted" }, `The list shows the first ${s.entries.length} of ${s.total} entries.`) : null,
+  ].filter(Boolean);
+  const head = title ? h("a", { href: `#/sandboxes/${s.name}/files` }, s.name) : "~/share";
+  return card(head, h("div", {}, notes.length ? h("div", { class: "share-notes" }, notes) : null, shareTable(s, empty)), {
+    flush: true, class: "mt",
+    actions: h("div", { class: "row" }, copyBtn(s.url, "Copy the address of the listing"),
+      outLink(s.url, { class: "btn small" }, icon("ext"), "Open the listing")),
+  });
+}
+
+function copyBtn(text, title = "Copy the address") {
+  return btn("", async () => {
+    try { await navigator.clipboard.writeText(text); toast("Copied", text, "ok"); }
+    catch (e) { toast("The copy failed", String(e), "fail"); }
+  }, { class: "ghost small", icon: "copy", title });
+}
+
+function shareBadge(e) {
+  return h("div", { class: "share-kind", title: SHARE_KIND[e.kind][0] }, icon(SHARE_KIND[e.kind][1]));
+}
+
+function shareThumb(s, e) {
+  const open = () => SHARE_PREVIEW.has(e.kind) && !e.broken && previewShare(s, e);
+  if (e.kind !== "image" || e.broken) return h("button", { type: "button", class: "share-thumb", onclick: open, disabled: !SHARE_PREVIEW.has(e.kind) || e.broken }, shareBadge(e));
+  const img = h("img", { src: e.url, alt: "", loading: "lazy", referrerpolicy: "no-referrer" });
+  // No answer on port 7777 (sbx-files stopped, or a port not approved yet): the kind's mark.
+  img.addEventListener("error", () => img.replaceWith(shareBadge(e)));
+  return h("button", { type: "button", class: "share-thumb", onclick: open, title: "Preview" }, img);
+}
+
+function shareTable(s, empty) {
+  return table(["", "Name", "Address", "#Size", "Changed", ""], s.entries.map((e) => h("tr", {},
+    h("td", { class: "share-thumb-cell" }, shareThumb(s, e)),
+    h("td", {}, outLink(e.url, {}, h("b", {}, e.name)),
+      h("div", { class: "small dim" }, SHARE_KIND[e.kind][0], e.link ? ` · a link to ${e.link}` : " · a copy",
+        e.broken ? [" ", pill("the link is broken", "fail")] : null)),
+    h("td", { class: "share-url" }, h("span", { class: "mono small" }, e.url), copyBtn(e.url)),
+    h("td", { class: "num small" }, e.size === null ? "–" : bytes(e.size)),
+    h("td", { class: "small nowrap", title: when(e.mtime) }, ago(e.mtime)),
+    h("td", {}, h("div", { class: "share-actions" },
+      SHARE_PREVIEW.has(e.kind) && !e.broken ? btn("Preview", () => previewShare(s, e), { class: "small", icon: "eye" }) : null,
+      outLink(e.url, { class: "btn small ghost", title: "Open in a new tab" }, icon("ext")))))),
+  { empty: empty || "~/share is empty." });
+}
+
+async function previewShare(s, e) {
+  let view;
+  if (e.kind === "image") view = h("img", { src: e.url, alt: e.name, class: "share-full", referrerpolicy: "no-referrer" });
+  else if (e.kind === "video") view = h("video", { src: e.url, controls: true, class: "share-full" });
+  else if (e.kind === "audio") view = h("audio", { src: e.url, controls: true });
+  else if (e.kind === "text") {
+    view = h("pre", { class: "code plain share-text" }, "Loading…");
+    GET(`/api/sandboxes/${s.name}/shares/text?file=${encodeURIComponent(e.name)}`)
+      .then((t) => { view.textContent = t.text + (t.truncated ? "\n\n[The preview ends here: the file is longer. Open it for the rest.]" : ""); })
+      .catch((err) => { view.textContent = `The portal could not read the file: ${err.message}`; });
+  } else {
+    // A page or a folder runs in an origin of its own: scripts, but no forms,
+    // no popups, no top navigation, and no way to the portal.
+    view = h("iframe", { src: e.url, sandbox: "allow-scripts", referrerpolicy: "no-referrer", class: "share-frame", title: e.name });
+  }
+  modal({
+    title: e.name, wide: true,
+    body: [h("div", { class: "share-source small" }, icon("box"), h("span", {}, "From ", h("b", {}, s.name),
+      e.kind === "text" ? ", read over SSH and shown as text:" : ", served by the sandbox, not by the portal:"),
+      h("span", { class: "mono" }, e.url)), view],
+    foot: (close) => [copyBtn(e.url), outLink(e.url, { class: "btn" }, icon("ext"), "Open in a new tab"), btn("Close", close, { class: "primary" })],
+  });
+}
+
 // --- pages: tokens -------------------------------------------------------------------------
 
 async function pageTokens(main) {
@@ -2402,7 +2545,9 @@ async function pageExposure(main) {
       h("td", {}, unknown(x) || (x.ports.length
         ? h("a", { href: `#/sandboxes/${enc(x.name)}/ports`, title: x.ports.map((p) => `${p.port} ${p.process}`).join("\n") }, `${x.ports.length} port(s)`)
         : h("span", { class: "dim" }, "none"))),
-      h("td", {}, unknown(x) || (x.share ? `${x.share} item(s)` : h("span", { class: "dim" }, "empty"))),
+      h("td", {}, unknown(x) || (x.share
+        ? h("a", { href: `#/sandboxes/${enc(x.name)}/files`, title: "See the files, their addresses and their previews" }, `${x.share} item(s)`)
+        : h("span", { class: "dim" }, "empty"))),
       h("td", { class: "num" }, x.snapshots ?? "–")))), { flush: true, class: "mt" }),
 
   (() => {
@@ -2413,7 +2558,8 @@ async function pageExposure(main) {
     const lows = all.filter((f) => f.level === "low");
     const list = h("div");
     const item = (f) => h("div", { class: "item" }, levelPill(f.level),
-      h("div", { class: "name" }, h("a", { href: `#/sandboxes/${enc(f.box)}` }, f.box)), h("div", { class: "detail" }, f.text));
+      h("div", { class: "name" }, h("a", { href: `#/sandboxes/${enc(f.box)}` }, f.box)),
+      h("div", { class: "detail" }, f.tab ? h("a", { href: `#/sandboxes/${enc(f.box)}/${f.tab}` }, f.text) : f.text));
     const show = (withLow) => add(clear(list), all.length
       ? h("div", { class: "checklist" }, all.filter((f) => withLow || f.level !== "low").map(item))
       : h("div", { class: "empty" }, "Nothing reaches out of the sandboxes."));
