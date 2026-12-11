@@ -384,8 +384,9 @@ application with the hostname, so a bypass never outlives its preview.
 - `/etc/sbx/sandbox.env` holds the sandbox's name, address and profile, for a
   script.
 - Every template has Node (nvm), Docker with compose, Caddy, Chrome (through
-  `agent-browser`), Claude Code, herdr, Rex and `sheprd-acp`. It also has the
-  components of its definition: Ruby, Go, Rust, Python, and so on.
+  `agent-browser`), Claude Code, herdr with its Auto Title plugin, Rex and
+  `sheprd-acp`. It also has the components of its definition: Ruby, Go, Rust,
+  Python, and so on.
   `cat /etc/sbx/template` in the sandbox shows which.
 - Rails and Vite accept the sandbox's name as a `Host` header with no change
   in the project. A preview's hostname needs the step in
@@ -476,6 +477,23 @@ ssh sbx-lab sh -s < template/files/install-sheprd-acp.sh
 The script installs the file only when Sheprd's update key signed the
 release's list of builds. [architecture.md](architecture.md#the-templates)
 explains the check.
+
+### Tab titles
+
+herdr's Auto Title plugin names each tab and pane of a sandbox after what runs
+in it, such as the topic of a Claude session. The herdr sidebar and Sheprd's
+sidebar show those names. Every template has the plugin.
+
+A sandbox from an older template shows its agents only as "1", "2". Install
+the plugin in it, and start it:
+
+```
+ssh sbx-lab herdr plugin install kryptamine/herdr-auto-title --ref v0.26.1 --yes
+ssh sbx-lab herdr plugin action invoke herdr.auto-title.restart
+```
+
+Use the tag that `template/provision.sh` pins.
+[architecture.md](architecture.md#the-templates) explains the plugin.
 
 ## Claude Code
 

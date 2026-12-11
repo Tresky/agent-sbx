@@ -39,7 +39,8 @@ flowchart LR
 
 Every template has the **core**: the base tools, git, Docker, Node, Chrome
 (through `agent-browser`, with Playwright's libraries), Claude Code, herdr,
-Rex, `sheprd-acp` (Sheprd's chat program), and the port mirror. sbx itself needs these. The one exception is a `bare`
+Rex, `sheprd-acp` (Sheprd's chat program), Auto Title (a herdr plugin that
+names the tabs), and the port mirror. sbx itself needs these. The one exception is a `bare`
 definition, which gets none of it: the sidecar.
 
 A template starts from Ubuntu 26.04, or from the cloud image that its

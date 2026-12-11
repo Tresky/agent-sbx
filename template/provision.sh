@@ -219,6 +219,13 @@ as_user_retry 'curl -fsSL --retry 5 --retry-delay 5 https://claude.ai/install.sh
 # `herdr --remote <ssh-alias>` on the Mac prefers a herdr already on the
 # remote PATH and starts the server side itself; no service is needed.
 as_user_retry 'curl -fsSL --retry 5 --retry-delay 5 https://herdr.dev/install.sh | sh'
+# Auto Title, a herdr plugin, names each tab and pane after what runs in it,
+# such as the topic of a Claude session. Sheprd's sidebar shows those names;
+# without the plugin, a sandbox's agents show only "1", "2". The tag pins the
+# release, and the plugin's own script checks the binary against that
+# release's SHA256SUMS. The install needs no herdr server, and a second run
+# replaces the first. The herdr server starts the plugin.
+as_user_retry 'herdr plugin install kryptamine/herdr-auto-title --ref v0.26.1 --yes'
 
 step "rex"
 # The server side of the Rex app, as herdr's is of herdr. The script is shared
@@ -264,6 +271,8 @@ step "checks"
 [[ "$BARE" == 1 ]] || { docker --version; caddy version; }
 # ~/.zshrc skips a missing oh-my-zsh, so only this check sees a bad install.
 [[ "$BARE" == 1 ]] || as_user 'zsh -ic "whence omz >/dev/null"'
+# A plugin is not a command, so CHECK_TOOLS does not see it.
+[[ "$BARE" == 1 ]] || as_user 'herdr plugin list | grep -F "herdr.auto-title"'
 for tool in $CHECK_TOOLS; do
   as_user "command -v $tool >/dev/null && echo \"$tool: \$(command -v $tool)\""
 done

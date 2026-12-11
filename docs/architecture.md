@@ -1121,6 +1121,7 @@ has unless its definition is `bare`:
 - Chrome through `agent-browser`, with Playwright's system libraries;
 - Claude Code, herdr and Rex (`template/files/install-rex.sh`; no Rex server
   runs in the template);
+- Auto Title, a herdr plugin that names the tabs and panes (below);
 - `sheprd-acp`, the chat program of Sheprd, in `~/.local/bin`
   (`template/files/install-sheprd-acp.sh`, below);
 - oh-my-zsh, as a plain clone in `~/.oh-my-zsh`;
@@ -1168,6 +1169,27 @@ Sheprd makes the same check when it copies `sheprd-acp` to a host itself. The
 script stays in `/usr/local/lib/sbx`, so `sh
 /usr/local/lib/sbx/install-sheprd-acp.sh` in a sandbox updates the copy there.
 No chat and no service starts in the template.
+
+**Auto Title.** Sheprd's sidebar shows each agent by the name of its herdr tab
+and pane. herdr itself names a tab only "1", "2". The herdr plugin Auto Title
+(`kryptamine/herdr-auto-title`) renames each tab and pane after what runs in
+it: the topic of a Claude session, a Git branch, or a process. It reads the
+agent's terminal title or transcript, and it calls no model and no service. A
+Sheprd chat does not need it: `sheprd-acp` gives the chat's tab the latest
+prompt as its name.
+
+- The core installs the plugin after herdr, with `herdr plugin install`. The
+  install needs no herdr server, and the server starts the plugin when it
+  starts.
+- The build pins a release tag, so each rebuild gets the same plugin. The
+  plugin's own install script checks the binary against the `SHA256SUMS` of
+  that release. That check finds a damaged download only: the trust is in
+  GitHub and the plugin's author, not in a key as for `sheprd-acp`.
+- A plugin is not a command, so `CHECK_TOOLS` does not find it. The final
+  check runs `herdr plugin list` and looks for the plugin by name.
+- To move to a newer release, change the tag in `template/provision.sh` and
+  rebuild. [usage.md](usage.md#tab-titles) gives the command for a sandbox
+  from an older template.
 
 The user `dev` has zsh, sudo with no password, `~/code`, and lingering on,
 because herdr and an agent run for hours with no login session.
@@ -1309,7 +1331,8 @@ dependencies):
   build variables, a local file wins, each mistake is refused, the derived
   versions come after the definition's own, the fingerprint follows exactly
   what goes into a template, bash reads the host entry point's output, and
-  the core installs `sheprd-acp` only after the signature check;
+  the core installs `sheprd-acp` only after the signature check, and Auto
+  Title at a pinned release after herdr;
   `sbx template` passes the right steps to the host (`tests/test_template.py`);
 - the template build's shell helpers, run under their own `set -euo pipefail`
   with a stub `pvesh` and `qm`: `build.conf` carries each value whole and

@@ -4,6 +4,7 @@ date, and the order of the host steps. Each test works on a copy of the
 repository's template files, so nothing here writes into the checkout."""
 import os
 import pty
+import re
 import shutil
 import subprocess
 import tempfile
@@ -216,6 +217,19 @@ class DefinitionTest(Repo):
         installed = script.index('install -m 0755 "$tmp/$target/sheprd-acp"')
         self.assertLess(script.index("openssl pkeyutl -verify"), installed)
         self.assertLess(script.index('if [ "$got" != "$want" ]'), installed)
+
+    def test_the_core_installs_auto_title_at_a_pinned_release_after_herdr(self):
+        text = (self.root / "template" / "provision.sh").read_text()
+        core = text[text.index('step "docker"'):text.index("fi  # the core")]
+        install = re.search(
+            r"as_user_retry 'herdr plugin install kryptamine/herdr-auto-title --ref (\S+) --yes'", core)
+        self.assertIsNotNone(install)
+        # A release tag, not "stable" or a branch: a rebuild gets the same plugin.
+        self.assertRegex(install.group(1), r"^v\d+\.\d+\.\d+$")
+        self.assertLess(core.index("https://herdr.dev/install.sh"), install.start())
+        # A plugin is not on the PATH, so the checks look for it by name.
+        checks = text[text.index('step "checks"'):text.index('step "seal"')]
+        self.assertIn("""[[ "$BARE" == 1 ]] || as_user 'herdr plugin list | grep -F "herdr.auto-title"'""", checks)
 
     def test_the_host_entry_point_prints_what_bash_reads(self):
         # The host runs the module as a script: no sbxlib import may be needed.
