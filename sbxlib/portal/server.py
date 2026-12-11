@@ -22,8 +22,10 @@ import hmac
 import http.client
 import json
 import mimetypes
+import os
 import secrets
 import signal
+import socket
 import sys
 import threading
 import traceback
@@ -47,10 +49,22 @@ def portal_dir() -> Path:
     return state_dir() / "portal"
 
 
+def _answers(host: str, port: int) -> bool:
+    """True if a program accepts a connection on host and port."""
+    try:
+        socket.create_connection((host, port), timeout=1).close()
+    except OSError:
+        return False
+    return True
+
+
 class Portal(ThreadingHTTPServer):
     daemon_threads = True
-    # Refuse a second server on the port, instead of sharing it (SO_REUSEPORT).
-    allow_reuse_address = False
+    # SO_REUSEADDR: a new portal binds at once, while the connections of the
+    # last one wait in TIME_WAIT (30 s on macOS). It does not let two servers
+    # listen on 127.0.0.1 and the port; SO_REUSEPORT would, so it stays off.
+    allow_reuse_address = True
+    allow_reuse_port = False
 
     def __init__(self, port: int, ctx: api.Context, token: str | None = None):
         super().__init__(("127.0.0.1", port), Handler)
@@ -60,6 +74,15 @@ class Portal(ThreadingHTTPServer):
         self.hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         self.origins = {f"http://{h}" for h in self.hosts}
         self.cookie = f"sbx_portal_{self.port}"
+
+    def server_bind(self):
+        # On macOS, SO_REUSEADDR also lets 127.0.0.1 and the port bind beside a
+        # program that listens on *:port, and the portal then takes its loopback
+        # traffic. So a port where a program answers counts as in use.
+        host, port = self.server_address[:2]
+        if port and _answers(host, port):
+            raise OSError(errno.EADDRINUSE, os.strerror(errno.EADDRINUSE))
+        super().server_bind()
 
     @property
     def url(self) -> str:

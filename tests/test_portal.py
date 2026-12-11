@@ -1,10 +1,12 @@
 """`sbx web`: the portal's locks, its routes against a fake Proxmox API, and
 the rule that no secret reaches a job's record or a reply."""
 import datetime as dt
+import errno
 import http.client
 import io
 import json
 import os
+import socket
 import sys
 import tempfile
 import threading
@@ -126,6 +128,34 @@ class PortalTest(unittest.TestCase):
             except ValueError:
                 self.server.handle_error(None, ("127.0.0.1", 52986))
         self.assertIn("ValueError: a real fault", err.getvalue())
+
+    # --- the port ---
+    def test_a_new_portal_binds_the_port_at_once_after_the_last_one_stops(self):
+        # The portal closes this connection first, so the port waits in TIME_WAIT.
+        conn = socket.create_connection(("127.0.0.1", self.port), timeout=10)
+        conn.sendall(f"GET / HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nConnection: close\r\n\r\n".encode())
+        while conn.recv(4096):
+            pass
+        conn.close()
+        self.server.shutdown()
+        self.server.server_close()
+        server.Portal(self.port, self.ctx, token=TOKEN).server_close()
+
+    def test_a_port_where_a_program_answers_is_in_use(self):
+        with self.assertRaises(OSError) as caught:
+            server.Portal(self.port, self.ctx, token=TOKEN)
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        # On macOS a program on *:port does not stop the bind itself; the probe does.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            free = probe.getsockname()[1]
+        with mock.patch.object(server, "_answers", return_value=True) as answers, \
+                self.assertRaises(OSError) as caught:
+            server.Portal(free, self.ctx, token=TOKEN)
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+        answers.assert_called_once_with("127.0.0.1", free)
+        self.assertTrue(server._answers("127.0.0.1", self.port))
+        self.assertFalse(server._answers("127.0.0.1", free))
 
     # --- the locks ---
     def test_no_cookie_is_refused(self):
