@@ -793,6 +793,105 @@ page asks Cloudflare which hostnames each sandbox publishes. Each finding gets
 a level: a claude.ai login in an agent sandbox is high; a login in a personal
 sandbox, a public preview, or a token in an agent VM is medium.
 
+**The memory card** (`sbxlib/guesttop.py`) shows what uses the memory of a
+sandbox. A hover on a memory bar opens it, and the System tab shows it too.
+The portal sends `guesttop.py` to the sandbox over SSH on stdin, and runs
+`guesttop.py mem 2 300` with `sudo -n python3`. The file therefore uses the
+standard library only. The program prints a reading at once, then one each
+two seconds, and the card shows each reading. The stream works as the stream
+of the CPU card (below). When `sudo` needs a password (exit 1) or does not
+exist (exit 127), the command runs the program again as the user. Any other
+exit ends the command, so a stream that the portal closes does not start
+again. The same file runs the CPU card. The program reads `/proc`:
+
+- **The size of each process** is its PSS. A page that processes share counts
+  once, split among them, so the sizes add up. As root, the program reads the
+  PSS of every process. Without sudo, it reads the RSS of the processes of
+  other users, and the card marks those sizes with `≈`.
+- **The groups.** A docker container is one item; its cgroup gives its ID, and
+  `docker ps` gives its name. A process outside a container is grouped by its
+  program. An interpreter (node, python, ruby) is grouped by its script too.
+- **No command line leaves the sandbox.** A command line can hold a secret, so
+  the program reports a base name only, and never the code of `-c` or `-e`.
+- **The totals** come from `/proc/meminfo`, and the pressure comes from
+  `/proc/pressure/memory` (PSI).
+
+When the Proxmox figure is well above the guest's, the card says so. The
+portal checks each value that the sandbox returns, because an agent can change
+what its sandbox prints. The page does not redraw a list while a card is open.
+The System tab stops its stream when another page opens.
+
+**The memory and disk bars** (`sbxlib/portal/gueststats.py`) show the guest's
+own figures. Proxmox computes a VM's `mem` as `total_mem - free_mem` of the
+balloon driver. `free_mem` is the guest's MemFree, so Proxmox counts the page
+cache as used. Proxmox 9.2 reports no figure without the cache. The guest
+agent can read `/proc/meminfo` only with `VM.GuestAgent.FileRead`, and that
+privilege would let the token read every file in every VM, the sidecars too.
+Proxmox does not know how full a VM's disk is either. So the portal reads
+`/proc/meminfo` and `df /` over SSH, in one command:
+
+- **In use** is `MemTotal - MemAvailable`. The cache is `Cached + Buffers +
+  SReclaimable - Shmem`, and the bar shows it as a pale part.
+- **The disk** is the root file system. Its use in percent is
+  `used / (used + avail)`, as `df` counts it: the blocks kept for root are not
+  free for the user. A stopped sandbox shows the size of its disk instead.
+- **One connection per sandbox.** The reads share one SSH connection
+  (`ControlMaster`, kept for two minutes), so a read is a new channel, not a
+  new login in the sandbox's journal.
+- **No wait.** A request gets the last answer at once and starts a new read
+  when the answer is older than 15 seconds. Only the first read of a sandbox
+  holds a request, for three seconds at most. Until a sandbox answers, its bar
+  shows the Proxmox figure.
+
+Proxmox keeps the history of its own figure only. The memory chart of a
+sandbox therefore names the guest's figure, and says that its line is the
+Proxmox figure, with the cache.
+
+**The disk card** opens on a hover on a disk bar, and the System tab shows it
+too. It is one scan, not a stream: it reads the whole disk, and the disk
+changes slowly. The portal runs `guesttop.py disk` with `sudo -n`, with the
+fallback of the memory card. The program:
+
+1. Runs `du -x -0 -B1 --max-depth=8 /` with `nice -n 19` and `ionice -c 3`,
+   so the scan yields to the work in the sandbox. `-x` stays on the root file
+   system, and `-0` keeps a file name with a new line in it whole.
+2. Runs `docker system df` at the same time, for the images, the containers,
+   the volumes and the build cache, each with what a prune can free.
+3. Splits the biggest folder again and again (`split_folders`): a folder of 5%
+   of the used space or more, when one subfolder holds 20% of it or more. A
+   split gives the subfolders, each file of 1% of the used space or more, and
+   the rest of the files in the folder. So a build cache that is spread over
+   many small folders stays one item, and the list shows, for example,
+   `~/code/myapp/node_modules` and not `~/code`. `node_modules`, `.git`, a
+   virtual environment, `/usr` and Docker's store are never split. Each byte
+   is in one item, so the items add up to the scan.
+
+The portal keeps a scan for five minutes, and one scan of a sandbox runs at a
+time: a second request waits for it. "Measure again" scans again, unless a
+scan is younger than ten seconds. A scan that takes more than four minutes
+fails. The page shows the age of the scan and its time.
+
+**The CPU card** opens on a hover on a CPU bar, and it changes once a second.
+CPU use is a difference between two readings, so the sandbox sends a stream:
+
+1. The page opens an `EventSource` on `/api/sandboxes/<name>/cpu`.
+2. The portal runs `guesttop.py cpu 1 300` in the sandbox, on the shared SSH
+   connection of the memory bars. It needs no `sudo`, because
+   `/proc/<pid>/stat` is readable by every user. The journal therefore gets no
+   line for each reading.
+3. Each second, the program reads the ticks of each process (by pid and start
+   time) and `/proc/stat`, and prints one JSON line. A share is a part of all
+   the CPUs of the sandbox, so the shares add up to the sandbox's CPU use. The
+   groups are the groups of the memory card. A kernel thread shows as ps shows
+   it, for example `[kworker]`.
+4. The portal checks each line, and sends it as a server-sent event
+   (`server.py`, `_stream`). The stream ends with an event that holds `end` or
+   `error`, and the connection then closes.
+5. When the card closes, the page closes the `EventSource`. The next write of
+   the portal fails, so the portal stops the SSH client
+   (`Runner.lines(...).close()`). The program in the sandbox then fails on its
+   next line and exits. It also stops by itself after five minutes.
+
 ## Claude Code
 
 **The subscription token.** `sbx claude-token` runs `claude setup-token`,
@@ -1246,7 +1345,17 @@ dependencies):
   the tools in a sandbox, and the cache of the release pages, with no network
   (`tests/test_upgrades.py`); the Exposure page: where the tokens are for each
   profile, the ports, and the level of each finding (`tests/test_exposure.py`);
-  both routes in `tests/test_portal.py`;
+  both routes in `tests/test_portal.py`; the memory card's groups, PSS and
+  RSS, against a fake `/proc` (`tests/test_guesttop.py`), and its route
+  (`tests/test_portal.py`); the memory bars' figures without the cache, the
+  shared connection, and the old answer while a new read runs
+  (`tests/test_gueststats.py`); the CPU card's shares, against a fake `/proc`
+  that changes between two readings (`tests/test_guesttop.py`), its stream and
+  its stop when the page goes away (`tests/test_portal.py`), and
+  `Runner.lines` with a real child process (`tests/test_run.py`); the disk
+  card's splits, leaves, home and Docker sizes against a fake `du`
+  (`tests/test_guesttop.py`), and its route, its cache and its errors
+  (`tests/test_portal.py`);
 - the secret store (`tests/test_secretstore.py`).
 
 **Behaviour tests** (Docker):
@@ -1311,9 +1420,12 @@ sbxlib/
   rex.py                    Rex's hosts; finds the CLI in the app
   layout.py                 a project's .sandbox/herdr.toml panes, in herdr or Rex
   names.py                  the host name rules
-  run.py                    one place that starts processes, replaceable in tests
+  run.py                    one place that starts processes, replaceable in tests;
+                            Runner.lines for a process that streams its output
   portal/                   sbx web: server.py (the locks), api.py (the routes),
-                            jobs.py (the child processes), static/ (the page)
+                            jobs.py (the child processes), static/ (the page),
+                            gueststats.py (the guest's memory and disk, for the bars)
+  guesttop.py               the portal's memory, CPU and disk cards: runs in the sandbox
 host/
   defaults.conf             the shared settings; local.conf.example
   lib.sh                    the loader, render(), confirm()

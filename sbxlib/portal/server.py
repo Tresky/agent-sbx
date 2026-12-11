@@ -207,12 +207,36 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001 - one broken route must not stop the portal
             traceback.print_exc()
             return self._json(500, {"error": f"{type(exc).__name__}: {exc}"})
+        if isinstance(result, api.Stream):
+            return self._stream(result)
         if isinstance(result, tuple):
             # A download: (content type, text, file name).
             ctype, text, filename = result
             return self._send(200, text.encode(), ctype,
                               {"Content-Disposition": f'attachment; filename="{filename}"'})
         return self._json(200, result)
+
+
+    def _stream(self, stream: "api.Stream"):
+        """Server-sent events, one for each item, until the items end or the
+        page goes away. The page finds out that the stream ended by an event
+        with "end" or "error"; the connection then closes."""
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for event in stream.events:
+                self.wfile.write(b"data: " + json.dumps(event, default=str).encode() + b"\n\n")
+                self.wfile.flush()
+        except (ConnectionError, BrokenPipeError):
+            pass
+        finally:
+            stream.close()
 
 
 class Request:

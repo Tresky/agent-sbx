@@ -54,3 +54,44 @@ class Runner:
         if check and result.code != 0:
             raise CommandError(argv, result.code, result.stderr)
         return result
+
+    def lines(self, argv: list[str], *, input: bytes | None = None) -> "Lines":
+        """A process whose stdout comes one line at a time, for as long as it
+        runs. Close the result to stop the process. With a responder, the lines
+        are the responder's stdout."""
+        self.calls.append(list(argv))
+        if self.responder is not None:
+            got = self.responder(argv, input)
+            text = got.stdout if isinstance(got, Result) else (got or "")
+            return Lines(iter(text.splitlines(keepends=True)), lambda: None)
+        try:
+            proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, text=True)
+        except FileNotFoundError:
+            raise CommandError(argv, 127, f"{argv[0]}: command not found") from None
+        try:
+            proc.stdin.write((input or b"").decode())
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
+
+        def close():
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
+            proc.stdout.close()
+        return Lines(iter(proc.stdout), close)
+
+
+class Lines:
+    """The lines of Runner.lines: iterate them, then close."""
+
+    def __init__(self, it, close):
+        self._it, self.close = it, close
+
+    def __iter__(self):
+        return self._it

@@ -23,13 +23,14 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 import tomllib
 from pathlib import Path
 
 from .. import backends as backends_mod, claudetoken, cli, doctor, exposure as exposure_mod, gittoken, \
-    herdr as herdr_mod, names, previews as previews_mod, remotecontrol, rex as rex_mod, runtime, secretstore, \
-    upgrades as upgrades_mod
+    guesttop, herdr as herdr_mod, names, previews as previews_mod, remotecontrol, rex as rex_mod, runtime, \
+    secretstore, upgrades as upgrades_mod
 from .. import projects as projects_mod
 from .. import templates as templates_mod
 from ..config import (_ENV_MAP, DEFAULTS_ENV, REPO_ROOT, Config, ConfigError, load as load_config,
@@ -39,6 +40,8 @@ from ..manifest import MANIFEST_PATH, Manifest, ManifestError
 from ..pve import HttpApi, Pve, PveError, Sandbox
 from ..run import CommandError, Runner
 from ..vm import SIDECAR_SSH_PORT, Vm, VmError, sidecar_alias
+from . import gueststats
+from .gueststats import GuestStats
 from .jobs import Jobs
 
 
@@ -74,6 +77,16 @@ class Context:
         self.runner = runner or Runner()
         self._api = api                 # a test seam, as in cli.main
         self._pve: tuple[tuple, Pve] | None = None
+        self.guest_stats = GuestStats()
+        # The last disk scan of each sandbox, and one lock for each: a second
+        # request waits for the scan that runs, and does not start another.
+        self.disk_scans: dict[str, tuple[float, dict]] = {}
+        self._disk_locks: dict[str, threading.Lock] = {}
+        self._disk_guard = threading.Lock()
+
+    def disk_lock(self, hostname: str) -> threading.Lock:
+        with self._disk_guard:
+            return self._disk_locks.setdefault(hostname, threading.Lock())
 
     def cfg(self) -> Config:
         return load_config()
@@ -168,7 +181,7 @@ def _keychain_has(ctx: Context, service: str, account: str = "sbx") -> bool:
     return secretstore.exists(ctx.runner, service, account)
 
 
-def _box_dict(cfg: Config, box: Sandbox, resource: dict | None = None) -> dict:
+def _box_dict(cfg: Config, box: Sandbox, resource: dict | None = None, guest: dict | None = None) -> dict:
     today = dt.date.today()
     exp = box.expires
     r = resource or {}
@@ -180,15 +193,27 @@ def _box_dict(cfg: Config, box: Sandbox, resource: dict | None = None) -> dict:
         "cpu": r.get("cpu"), "maxcpu": r.get("maxcpu"), "mem": r.get("mem"), "maxmem": r.get("maxmem"),
         "disk": r.get("disk"), "maxdisk": r.get("maxdisk"), "uptime": r.get("uptime"),
         "netin": r.get("netin"), "netout": r.get("netout"), "lock": r.get("lock"),
+        # The guest's own figures (gueststats.py): Proxmox's "mem" counts the cache
+        # as used, and Proxmox does not know how full the disk is.
+        "mem_guest": (guest or {}).get("mem") if box.status == "running" else None,
+        "disk_guest": (guest or {}).get("disk") if box.status == "running" else None,
     }
 
 
-def _sandbox_rows(ctx: Context, cfg: Config) -> tuple[list[dict], list[dict]]:
-    """(the sandboxes, the raw resources) from one API call."""
+def _guest_stats(ctx: Context, cfg: Config, boxes: list[Sandbox]) -> dict[str, dict]:
+    running = [b.hostname for b in boxes if b.status == "running"]
+    return ctx.guest_stats.figures(cfg, ctx.runner, running) if running else {}
+
+
+def _sandbox_rows(ctx: Context, cfg: Config, guest: bool = False) -> tuple[list[dict], list[dict]]:
+    """(the sandboxes, the raw resources) from one API call. With `guest`,
+    each running sandbox gets its own memory figures too (the memory bars)."""
     pve = ctx.pve(cfg)
     resources = pve.resources()
     by_id = {int(r["vmid"]): r for r in resources if "vmid" in r}
-    return [_box_dict(cfg, b, by_id.get(b.vmid)) for b in pve.sandboxes(resources)], resources
+    boxes = pve.sandboxes(resources)
+    figures = _guest_stats(ctx, cfg, boxes) if guest else {}
+    return [_box_dict(cfg, b, by_id.get(b.vmid), figures.get(b.hostname)) for b in boxes], resources
 
 
 def _claude_status(ctx: Context) -> dict:
@@ -239,7 +264,7 @@ def overview(ctx: Context, req) -> dict:
         pve = ctx.pve(cfg)
         version = pve.api("GET", "/version") or {}
         out["pve_version"] = version.get("version")
-        boxes, resources = _sandbox_rows(ctx, cfg)
+        boxes, resources = _sandbox_rows(ctx, cfg, guest=True)
         built = pve.templates(resources)
     except Exception as exc:  # noqa: BLE001 - the page shows any failure to reach the host
         out["errors"]["pve"] = str(exc)
@@ -259,7 +284,7 @@ def overview(ctx: Context, req) -> dict:
 
 def sandboxes(ctx: Context, req) -> dict:
     cfg = ctx.cfg()
-    rows, _ = _sandbox_rows(ctx, cfg)
+    rows, _ = _sandbox_rows(ctx, cfg, guest=True)
     return {"sandboxes": rows, "domain": cfg.domain}
 
 
@@ -271,7 +296,8 @@ def sandbox(ctx: Context, req, name: str) -> dict:
     if box is None:
         raise HttpError(404, f"no sandbox named {names.hostname(name)}")
     resource = next((r for r in resources if int(r.get("vmid", -1)) == box.vmid), {})
-    out = {"sandbox": _box_dict(cfg, box, resource), "errors": {}}
+    guest = _guest_stats(ctx, cfg, [box]).get(box.hostname)
+    out = {"sandbox": _box_dict(cfg, box, resource, guest), "errors": {}}
 
     def attempt(key, fn):
         try:
@@ -384,6 +410,201 @@ def system(ctx: Context, req, name: str) -> dict:
     containers = [dict(zip(("name", "image", "status"), l.split("\t"))) for l in sections.get("docker", "").splitlines()
                   if l.count("\t") == 2]
     return {"sections": {k: v.strip() for k, v in sections.items()}, "repos": repos, "containers": containers}
+
+
+# guesttop.py goes to the sandbox on stdin, and runs as root when sudo lets it
+# (root reads the PSS of every process), else as the user. sudo exits 1 when it
+# needs a password, and the shell 127 when there is no sudo. Any other exit
+# (the portal closed the stream) ends the command.
+_GUESTTOP_MEMORY = ('S=$(cat); sudo -n python3 -c "$S" mem 2 300 2>/dev/null; '
+                    'case $? in 1|127) exec python3 -c "$S" mem 2 300;; esac')
+_TOP = 10
+
+
+def _count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _text(value, size: int) -> str:
+    return value[:size] if isinstance(value, str) else ""
+
+
+def _memory_reply(line: str) -> dict | None:
+    """One line of `guesttop.py mem`, with each value checked (an agent can
+    change what its sandbox prints), or None."""
+    try:
+        raw = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    items = []
+    for item in raw.get("items") if isinstance(raw.get("items"), list) else []:
+        if not isinstance(item, dict) or _count(item.get("bytes")) is None:
+            continue
+        items.append({"kind": "container" if item.get("kind") == "container" else "program",
+                      "name": _text(item.get("name"), 80) or "?", "detail": _text(item.get("detail"), 200),
+                      "bytes": item["bytes"], "count": _count(item.get("count")) or 1,
+                      "estimated": item.get("estimated") is True})
+    items = items[:_TOP]
+    pressure = None
+    if isinstance(raw.get("pressure"), dict):
+        pressure = {}
+        for kind in ("some", "full"):
+            values = raw["pressure"].get(kind)
+            if isinstance(values, dict):
+                pressure[kind] = {k: float(v) for k, v in values.items()
+                                  if k in ("avg10", "avg60") and isinstance(v, (int, float))
+                                  and not isinstance(v, bool) and 0 <= v <= 100}
+    rest = raw.get("rest") if isinstance(raw.get("rest"), dict) else {}
+    out = {k: _count(raw.get(k)) for k in ("total", "available", "free", "cache", "shmem", "swap_total", "swap_free")}
+    out.update(items=items, pressure=pressure or None, pss=raw.get("pss") is True,
+               rest={"groups": _count(rest.get("groups")) or 0, "bytes": _count(rest.get("bytes")) or 0})
+    return out
+
+
+class Stream:
+    """A reply that the server sends as server-sent events: one event for each
+    item of `events`, a dict. The server calls close() when the page goes away."""
+
+    def __init__(self, events, close):
+        self.events, self.close = events, close
+
+
+# The CPU needs no root: /proc/<pid>/stat is readable by every user.
+_GUESTTOP_CPU = 'S=$(cat); exec python3 -c "$S" cpu 1 300'
+
+
+def _share(value) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1 else None
+
+
+def _cpu_reply(line: str) -> dict | None:
+    """One line of `guesttop.py cpu`, with each value checked, or None."""
+    try:
+        raw = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    items = []
+    for item in raw.get("items") if isinstance(raw.get("items"), list) else []:
+        if not isinstance(item, dict) or _share(item.get("share")) is None:
+            continue
+        items.append({"kind": "container" if item.get("kind") == "container" else "program",
+                      "name": _text(item.get("name"), 80) or "?", "detail": _text(item.get("detail"), 200),
+                      "share": float(item["share"]), "count": _count(item.get("count")) or 1})
+    split = raw.get("split") if isinstance(raw.get("split"), dict) else {}
+    load = raw.get("load")
+    load = [float(x) for x in load[:3]] if isinstance(load, list) and all(
+        isinstance(x, (int, float)) and not isinstance(x, bool) and 0 <= x < 1e6 for x in load[:3]) else None
+    rest = raw.get("rest") if isinstance(raw.get("rest"), dict) else {}
+    pressure = None
+    if isinstance(raw.get("pressure"), dict):
+        pressure = {kind: {k: float(v) for k, v in values.items()
+                           if k in ("avg10", "avg60") and isinstance(v, (int, float)) and not isinstance(v, bool)
+                           and 0 <= v <= 100}
+                    for kind, values in raw["pressure"].items() if kind in ("some", "full") and isinstance(values, dict)}
+    return {"ncpu": _count(raw.get("ncpu")), "items": items[:_TOP],
+            "split": {k: _share(split.get(k)) for k in ("user", "system", "iowait", "steal", "idle")},
+            "load": load, "pressure": pressure or None,
+            "rest": {"groups": _count(rest.get("groups")) or 0, "share": _share(rest.get("share")) or 0.0}}
+
+
+def _guest_argv(ctx: Context, name: str, command: str) -> tuple[Sandbox, list[str]]:
+    """The ssh command for `command` in a running sandbox, on the shared
+    connection of the bars (gueststats.py)."""
+    box = _box(ctx, name)
+    if box.status != "running":
+        raise HttpError(409, f"{box.hostname} is {box.status}; start it first")
+    argv = _vm(ctx, box).ssh_argv()
+    return box, argv[:-1] + gueststats.mux_options() + argv[-1:] + ["--", command]
+
+
+def _guesttop_stream(ctx: Context, name: str, command: str, check, what: str) -> Stream:
+    """guesttop.py in the sandbox, one checked reading for each line it prints,
+    while the page listens."""
+    box, argv = _guest_argv(ctx, name, command)
+    lines = ctx.runner.lines(argv, input=Path(guesttop.__file__).read_bytes())
+
+    def events():
+        sent = False
+        for line in lines:
+            reply = check(line)
+            if reply is not None:
+                sent = True
+                yield reply
+        yield {"end": True} if sent else {"error": f"{box.hostname} did not report its {what} (python3 failed in it)"}
+
+    return Stream(events(), lines.close)
+
+
+def cpu(ctx: Context, req, name: str) -> Stream:
+    """The top CPU users, once a second, for five minutes at most."""
+    return _guesttop_stream(ctx, name, _GUESTTOP_CPU, _cpu_reply, "CPU")
+
+
+# The disk: root reads every folder. The scan is one reading, not a stream: it
+# reads the whole disk, and the disk changes slowly.
+_GUESTTOP_DISK = ('S=$(cat); sudo -n python3 -c "$S" disk 2>/dev/null; '
+                  'case $? in 1|127) exec python3 -c "$S" disk;; esac')
+DISK_KEEP = 300.0     # seconds: a scan younger than this is shown again
+DISK_FRESH = 10.0     # seconds: "measure again" reuses a scan younger than this
+DISK_TIMEOUT = 240.0
+
+
+def _disk_reply(text: str) -> dict:
+    """The JSON line of `guesttop.py disk`, with each value checked."""
+    line = next((l for l in reversed(text.splitlines()) if l.startswith("{")), "")
+    try:
+        raw = json.loads(line) if line else None
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict):
+        raise HttpError(502, "the sandbox did not report its disk (python3 failed in it)")
+    if raw.get("error"):
+        raise HttpError(502, _text(raw["error"], 300))
+    items = []
+    for item in raw.get("items") if isinstance(raw.get("items"), list) else []:
+        if isinstance(item, dict) and _count(item.get("bytes")) is not None:
+            items.append({"kind": item.get("kind") if item.get("kind") in ("dir", "file", "files") else "dir",
+                          "path": _text(item.get("path"), 300) or "?", "bytes": item["bytes"]})
+    docker = None
+    if isinstance(raw.get("docker"), list):
+        docker = [{"type": _text(d.get("type"), 40), "count": _count(d.get("count")) or 0,
+                   "active": _count(d.get("active")) or 0, "bytes": _count(d.get("bytes")),
+                   "reclaimable": _count(d.get("reclaimable"))}
+                  for d in raw["docker"][:8] if isinstance(d, dict)]
+    rest = raw.get("rest") if isinstance(raw.get("rest"), dict) else {}
+    seconds = raw.get("seconds")
+    out = {k: _count(raw.get(k)) for k in ("total", "used", "avail", "scanned")}
+    out.update(items=items[:_TOP], docker=docker or None, complete=raw.get("complete") is True,
+               rest={"count": _count(rest.get("count")) or 0, "bytes": _count(rest.get("bytes")) or 0},
+               seconds=float(seconds) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) else None)
+    return out
+
+
+def disk(ctx: Context, req, name: str) -> dict:
+    """The biggest folders and files of the root file system, and Docker's
+    figures. The portal keeps a scan for five minutes; ?fresh=1 scans again."""
+    box, argv = _guest_argv(ctx, name, _GUESTTOP_DISK)
+    keep = DISK_FRESH if req.query.get("fresh") == "1" else DISK_KEEP
+    with ctx.disk_lock(box.hostname):
+        at, reply = ctx.disk_scans.get(box.hostname, (0.0, None))
+        if reply is None or time.time() - at > keep:
+            try:
+                done = ctx.runner.run(argv, input=Path(guesttop.__file__).read_bytes(), check=False,
+                                      timeout=DISK_TIMEOUT)
+            except CommandError:
+                raise HttpError(504, f"the scan of the disk of {box.hostname} took too long") from None
+            reply, at = _disk_reply(done.stdout), time.time()
+            ctx.disk_scans[box.hostname] = (at, reply)
+    return dict(reply, measured=at)
+
+
+def memory(ctx: Context, req, name: str) -> Stream:
+    """The top memory users, each two seconds, for five minutes at most."""
+    return _guesttop_stream(ctx, name, _GUESTTOP_MEMORY, _memory_reply, "memory")
 
 
 # The logs that the Logs tab offers. A fixed list: the request names one, and
@@ -1551,6 +1772,9 @@ ROUTES = [
     ("DELETE", rf"/api/sandboxes/{_N}", destroy),
     ("GET", rf"/api/sandboxes/{_N}/ports", ports),
     ("GET", rf"/api/sandboxes/{_N}/system", system),
+    ("GET", rf"/api/sandboxes/{_N}/memory", memory),
+    ("GET", rf"/api/sandboxes/{_N}/cpu", cpu),
+    ("GET", rf"/api/sandboxes/{_N}/disk", disk),
     ("GET", rf"/api/sandboxes/{_N}/tasks", sandbox_tasks),
     ("GET", rf"/api/sandboxes/{_N}/logs/(?P<which>[a-z-]+)", log),
     ("POST", rf"/api/sandboxes/{_N}/power", power),

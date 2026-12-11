@@ -723,6 +723,28 @@ The portal has these pages:
 | Settings | Change the Mac settings in `config.toml`. See the host settings. |
 | Docs | Read these documents. |
 
+A memory bar shows the memory that is in use in the sandbox. The pale part
+after it is the cache: the kernel frees it when a program needs it. Proxmox
+counts the cache as used, so its own pages show a fuller bar. A disk bar shows
+how full the sandbox's root file system is, in percent.
+
+To see what uses the memory of a sandbox, put the pointer on its memory bar
+on the Overview or the Sandboxes page. A card shows the top 10 programs and
+docker containers, the cache, and the memory pressure. The sandbox updates
+the card each two seconds while it is open. The System tab of the sandbox
+shows the same card.
+
+To see what uses the CPU, put the pointer on the CPU bar. A card shows the
+top 10 users, the split (user, system, I/O wait, steal), the load and the CPU
+pressure. The sandbox updates the card once a second while it is open.
+
+To see what uses the disk, put the pointer on the disk bar. A card shows the
+biggest folders and files, and Docker's images, containers, volumes and build
+cache, each with what `docker system prune` can free. The System tab shows the
+same card. The scan reads the whole disk, so it takes some seconds; the portal
+keeps it for five minutes, and "Measure again" scans again.
+[architecture.md](architecture.md#the-portal) explains how the cards measure.
+
 The portal runs the same `sbx` commands that you type. A command that needs
 the host's root password or a sign-in in the browser opens in Terminal. For
 example, `sbx template rebuild` and `sbx setup` open in Terminal. You type the

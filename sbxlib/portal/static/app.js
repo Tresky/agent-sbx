@@ -171,11 +171,15 @@ function stateTpl(state) {
   return pill(state === "OUT OF DATE" ? "out of date" : state, kind);
 }
 
-function meter(frac, label) {
+// A bar with a label. `extra` is a pale part after the bar: the cache, in a
+// memory bar. The colour follows `frac` only.
+function meter(frac, label, extra) {
   if (frac === null || frac === undefined || isNaN(frac)) return h("span", { class: "dim" }, "–");
   const cls = frac > .9 ? "max" : frac > .7 ? "hi" : "";
+  const width = Math.min(100, Math.max(1, frac * 100));
   return h("div", { class: "meter" },
-    h("div", { class: "bar" }, h("i", { class: cls, style: `width:${Math.min(100, Math.max(1, frac * 100))}%` })),
+    h("div", { class: "bar" }, h("i", { class: cls, style: `width:${width}%` }),
+      extra > 0 ? h("i", { class: "extra", style: `width:${Math.min(100 - width, extra * 100)}%` }) : null),
     h("span", {}, label ?? pct(frac)));
 }
 
@@ -237,6 +241,273 @@ function menu(items) {
   }
   add(wrap, btn("", toggle, { class: "ghost small", icon: "more", title: "More" }), list);
   return wrap;
+}
+
+// --- hover cards --------------------------------------------------------------------
+
+// A card beside `anchor`. It opens when the pointer rests on the anchor, or when
+// the anchor has the keyboard focus. It stays while the pointer is on the anchor
+// or on the card. `fill(card, place)` puts the content in. It can wait for the
+// server, and then it calls place() to fit the card to its new size.
+let hoverPop = null;
+// A card can set pop.stop: closeHover() calls it (to close a stream, for example).
+function closeHover() {
+  if (!hoverPop) return;
+  if (hoverPop.stop) hoverPop.stop();
+  hoverPop.remove();
+  hoverPop = null;
+}
+
+// Below the anchor, else above it, else beside it. A card that is taller than
+// the window scrolls.
+function placeHover(pop) {
+  if (!pop.isConnected) return;
+  if (!pop.anchor.isConnected) { closeHover(); return; }
+  const vw = window.innerWidth, vh = window.innerHeight;
+  pop.style.maxHeight = `${vh - 16}px`;
+  const r = pop.anchor.getBoundingClientRect();
+  const w = pop.offsetWidth, ht = pop.offsetHeight;
+  const clampX = (x) => Math.max(8, Math.min(vw - w - 8, x));
+  const clampY = (y) => Math.max(8, Math.min(vh - ht - 8, y));
+  let left = clampX(r.left), top;
+  if (r.bottom + 6 + ht <= vh - 8) top = r.bottom + 6;
+  else if (r.top - 6 - ht >= 8) top = r.top - 6 - ht;
+  else {
+    top = clampY(r.top - 40);
+    if (r.left - 8 - w >= 8) left = r.left - 8 - w;
+    else if (r.right + 8 + w <= vw - 8) left = r.right + 8;
+  }
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+}
+
+function hoverCard(anchor, fill) {
+  let opening = null, closing = null;
+  const close = () => {
+    clearTimeout(opening);
+    clearTimeout(closing);
+    closing = setTimeout(() => { if (hoverPop && hoverPop.anchor === anchor) closeHover(); }, 150);
+  };
+  const open = () => {
+    clearTimeout(closing);
+    if (hoverPop && hoverPop.anchor === anchor) return;
+    clearTimeout(opening);
+    opening = setTimeout(() => {
+      closeHover();
+      const pop = h("div", { class: "hover-card", role: "tooltip" });
+      pop.anchor = anchor;
+      pop.addEventListener("mouseenter", () => clearTimeout(closing));
+      pop.addEventListener("mouseleave", close);
+      document.body.append(pop);
+      hoverPop = pop;
+      fill(pop, () => placeHover(pop));
+      placeHover(pop);
+    }, 250);
+  };
+  anchor.tabIndex = 0;
+  anchor.classList.add("hoverable");
+  anchor.addEventListener("mouseenter", open);
+  anchor.addEventListener("mouseleave", close);
+  anchor.addEventListener("focus", open);
+  anchor.addEventListener("blur", close);
+  return anchor;
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeHover(); });
+window.addEventListener("scroll", (e) => { if (!hoverPop || !hoverPop.contains(e.target)) closeHover(); }, true);
+
+// --- memory -------------------------------------------------------------------------
+
+// --- streams of readings -----------------------------------------------------------
+
+// Listens to a stream of readings (server-sent events) and draws each one into
+// `el` with `view`. `live` is a dot that shows whether the stream runs. After
+// each draw, `drawn()` runs (a hover card fits itself again). `again`, when
+// given, is a button that starts a new stream. Returns a function that stops it.
+function listen(url, el, view, { live, drawn = () => {}, again = null }) {
+  const es = new EventSource(url);
+  let got = false;
+  live.className = "live";
+  const stop = (note) => {
+    es.close();
+    live.className = "live off";
+    if (note || again) add(el, h("div", { class: "small muted mt" }, note, note && again ? " " : null, again));
+    drawn();
+  };
+  es.onmessage = (e) => {
+    let r;
+    try { r = JSON.parse(e.data); } catch (err) { return; }
+    if (r.error) { add(clear(el), h("div", { class: "small" }, r.error)); return stop(); }
+    if (r.end) return stop("The stream ended after five minutes.");
+    got = true;
+    add(clear(el), view(r));
+    drawn();
+  };
+  es.onerror = () => stop(got ? "The stream stopped." : "The portal could not start the stream.");
+  return () => es.close();
+}
+
+function asking(text = "The portal asks the sandbox…") { return h("div", { class: "small muted" }, h("span", { class: "spin" }), " ", text); }
+
+// A hover card that shows a stream of readings of sandbox `b`. The stream
+// stops when the card closes.
+function streamCard(b, what, url, view) {
+  return (pop, place) => {
+    const live = h("span", { class: "live" });
+    const body = h("div", {}, asking());
+    add(pop, h("div", { class: "hover-head" }, h("b", {}, b.name), h("span", { class: "dim" }, ` · what uses the ${what} `), live), body);
+    pop.stop = listen(url, body, view, { live, drawn: place, again: "Move the pointer away and back to start it again." });
+  };
+}
+
+function psiText(pr, what = "memory") {
+  const some = pr && pr.some, full = pr && pr.full;
+  if (!some || some.avg10 === undefined) return h("span", { class: "dim" }, "the kernel does not report it");
+  if (some.avg10 < 0.1 && (some.avg60 ?? 0) < 0.1) return "none";
+  const text = `tasks waited for ${what} ${some.avg10.toFixed(1)}% of the last 10 s` +
+    (full && full.avg10 >= 0.1 ? ` (all tasks at once: ${full.avg10.toFixed(1)}%)` : "");
+  return h("span", { class: `psi ${some.avg10 >= 10 ? "fail" : "warn"}` }, text);
+}
+
+// The figures of guesttop.py: the totals, the pressure, and the top users. `b`
+// (the sandbox row) gives the Proxmox figure, which the memory bar shows.
+function memView(m, b) {
+  const used = m.total && m.available !== null ? m.total - m.available : null;
+  const scale = m.total || (m.items[0] || {}).bytes || 1;
+  const facts = kv([
+    ["In use", used !== null ? `${bytes(used)} of ${bytes(m.total)}` : "–"],
+    ["Cache", m.cache !== null ? `${bytes(m.cache)}, freed when a program needs it` : "–"],
+    ["Free", bytes(m.free)],
+    m.swap_total ? ["Swap", `${bytes(m.swap_total - (m.swap_free || 0))} used of ${bytes(m.swap_total)}`] : null,
+    ["Pressure", psiText(m.pressure)],
+  ]);
+  const proxmox = b && b.mem && used !== null && b.mem > used + 0.1 * m.total
+    ? h("div", { class: "small muted" }, `Proxmox reports ${bytes(b.mem)}, because it counts the cache as used.`)
+    : null;
+  const rows = h("div", { class: "mem-list" }, m.items.map((it) => h("div", { class: "mem-row" },
+    h("div", { class: "what" },
+      h("div", { class: "name", title: it.name },
+        it.kind === "container" ? [h("span", { class: "tag" }, "docker"), " "] : null, it.name,
+        it.count > 1 ? h("span", { class: "dim" }, ` ×${it.count}`) : null),
+      it.detail ? h("div", { class: "small dim", title: it.detail }, it.detail) : null),
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.max(1, Math.min(100, it.bytes / scale * 100))}%` })),
+    h("div", { class: "size" }, (it.estimated ? "≈ " : "") + bytes(it.bytes)))),
+  m.rest.groups ? h("div", { class: "mem-row" }, h("div", { class: "what dim" }, `${m.rest.groups} more`), h("div"),
+    h("div", { class: "size dim" }, bytes(m.rest.bytes))) : null);
+  const note = h("div", { class: "small muted" }, m.pss
+    ? "Each size is the PSS: a page that processes share counts once, split among them."
+    : "≈ marks an RSS: the portal could not read the PSS of that process. A shared page counts in each process that has it.");
+  return h("div", { class: "stack" }, facts, proxmox,
+    m.items.length ? rows : h("div", { class: "dim" }, "No process uses memory."), note);
+}
+
+// --- CPU -------------------------------------------------------------------------------
+
+// One reading of `guesttop.py cpu`: the split of the CPU time, the load, the
+// pressure, and the top users. Each share is of all the CPUs of the sandbox, so
+// the shares add up to the sandbox's CPU use.
+function cpuView(r) {
+  const sp = r.split || {};
+  const busy = sp.idle !== null && sp.idle !== undefined ? 1 - sp.idle : null;
+  const p1 = (x) => x === null || x === undefined ? "–" : `${(x * 100).toFixed(x < 0.1 ? 1 : 0)}%`;
+  const facts = kv([
+    ["In use", busy !== null ? `${p1(busy)} of ${r.ncpu || "?"} CPUs` : "–"],
+    ["Split", `user ${p1(sp.user)} · system ${p1(sp.system)} · I/O wait ${p1(sp.iowait)} · steal ${p1(sp.steal)}`],
+    r.load ? ["Load", r.load.map((x) => x.toFixed(2)).join(" · ")] : null,
+    ["Pressure", psiText(r.pressure, "a CPU")],
+  ]);
+  const rows = h("div", { class: "mem-list" }, r.items.map((it) => h("div", { class: "mem-row" },
+    h("div", { class: "what" },
+      h("div", { class: "name", title: it.name },
+        it.kind === "container" ? [h("span", { class: "tag" }, "docker"), " "] : null, it.name,
+        it.count > 1 ? h("span", { class: "dim" }, ` ×${it.count}`) : null),
+      it.detail ? h("div", { class: "small dim", title: it.detail }, it.detail) : null),
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.max(1, Math.min(100, it.share * 100))}%` })),
+    h("div", { class: "size", title: `${(it.share * (r.ncpu || 1)).toFixed(2)} CPUs` }, p1(it.share)))),
+  r.rest.groups ? h("div", { class: "mem-row" }, h("div", { class: "what dim" }, `${r.rest.groups} more`), h("div"),
+    h("div", { class: "size dim" }, p1(r.rest.share))) : null);
+  return h("div", { class: "stack" }, facts,
+    r.items.length ? rows : h("div", { class: "dim" }, "No process used the CPU in the last second."),
+    h("div", { class: "small muted" }, `Each figure is a share of all ${r.ncpu || ""} CPUs over the last second.`));
+}
+
+// The CPU bar of a sandbox row. A hover on it opens a card that the sandbox
+// updates once a second, for as long as the card is open (five minutes at most).
+function cpuMeter(b) {
+  if (b.status !== "running") return h("span", { class: "dim" }, "–");
+  return hoverCard(meter(b.cpu), streamCard(b, "CPU", `/api/sandboxes/${enc(b.name)}/cpu`, cpuView));
+}
+
+// The memory bar of a sandbox row: the memory in use, and the cache as a pale
+// part after it. The figures come from the guest; Proxmox counts the cache as
+// used. Until the guest answers, the bar shows the Proxmox figure. A hover on
+// the bar opens a card that the sandbox updates each two seconds.
+function memMeter(b) {
+  if (b.status !== "running" || !b.maxmem) return h("span", { class: "dim" }, "–");
+  const g = b.mem_guest;
+  const bar = g ? meter(g.used / g.total, bytes(g.used), g.cache / g.total) : meter(b.mem / b.maxmem, bytes(b.mem));
+  return hoverCard(bar, streamCard(b, "memory", `/api/sandboxes/${enc(b.name)}/memory`, (m) => memView(m, b)));
+}
+
+// --- disk ------------------------------------------------------------------------------
+
+function diskFrac(d) { return d && d.used !== null && d.avail !== null && d.used + d.avail ? d.used / (d.used + d.avail) : null; }
+
+// A disk scan (`guesttop.py disk`): the use, the biggest folders and files,
+// and Docker's figures. `again()` measures again.
+function diskView(r, again) {
+  const frac = diskFrac(r);
+  const scale = r.total || r.used || 1;
+  const rows = h("div", { class: "mem-list" }, r.items.map((it) => h("div", { class: "mem-row" },
+    h("div", { class: "what" }, h("div", { class: "name mono small", title: it.path },
+      it.kind === "files" ? h("span", { class: "dim" }, "files in ") : null, it.path)),
+    h("div", { class: "bar" }, h("i", { style: `width:${Math.max(1, Math.min(100, it.bytes / scale * 100))}%` })),
+    h("div", { class: "size" }, bytes(it.bytes)))),
+  r.rest.count ? h("div", { class: "mem-row" }, h("div", { class: "what dim" }, `${r.rest.count} more`), h("div"),
+    h("div", { class: "size dim" }, bytes(r.rest.bytes))) : null);
+  const docker = r.docker ? h("div", { class: "stack" }, h("div", { class: "small muted" }, "Docker (docker system df)"),
+    h("div", { class: "mem-list" }, r.docker.map((d) => h("div", { class: "mem-row docker" },
+      h("div", { class: "what" }, h("div", {}, d.type, h("span", { class: "dim" }, ` ×${d.count}` + (d.active ? `, ${d.active} in use` : "")))),
+      h("div", { class: "small dim right" }, d.reclaimable ? `${bytes(d.reclaimable)} can be freed` : ""),
+      h("div", { class: "size" }, d.bytes === null ? "–" : bytes(d.bytes)))))) : null;
+  const note = h("div", { class: "small muted" },
+    `Measured ${ago(r.measured)}` + (r.seconds !== null ? `, in ${r.seconds} s.` : ".") +
+    (r.complete ? "" : " Without sudo, the scan skipped the folders that the user cannot read."),
+    again ? [" ", h("button", { class: "linkbtn", type: "button", onclick: again }, "Measure again")] : null);
+  return h("div", { class: "stack" },
+    kv([["In use", `${bytes(r.used)} of ${bytes(r.total)}` + (frac !== null ? ` (${pct(frac)})` : "")], ["Free", bytes(r.avail)]]),
+    r.items.length ? rows : h("div", { class: "dim" }, "The scan found nothing."), docker, note);
+}
+
+// Loads a disk scan of sandbox `b` into `el`. The portal keeps a scan for five
+// minutes; `fresh` measures again.
+async function loadDisk(b, el, drawn = () => {}, fresh = false) {
+  add(clear(el), asking("The sandbox measures its disk. A big disk takes some seconds…"));
+  drawn();
+  try {
+    const r = await GET(`/api/sandboxes/${enc(b.name)}/disk${fresh ? "?fresh=1" : ""}`);
+    add(clear(el), diskView(r, () => loadDisk(b, el, drawn, true)));
+  } catch (e) {
+    add(clear(el), h("div", { class: "small" }, e.message));
+  }
+  drawn();
+}
+
+function diskCard(b) {
+  return (pop, place) => {
+    const body = h("div");
+    add(pop, h("div", { class: "hover-head" }, h("b", {}, b.name), h("span", { class: "dim" }, " · what uses the disk")), body);
+    loadDisk(b, body, place);
+  };
+}
+
+// The disk bar of a sandbox row: the use of the root file system, in percent,
+// as df counts it. A hover on it shows the biggest folders and files. A
+// stopped sandbox shows the size of its disk.
+function diskMeter(b, label) {
+  if (b.status !== "running") return h("span", { class: "dim" }, b.maxdisk ? bytes(b.maxdisk) : "–");
+  const frac = diskFrac(b.disk_guest);
+  if (frac === null) return h("span", { class: "dim" }, "–");
+  return hoverCard(meter(frac, label ? label(b.disk_guest, frac) : pct(frac)), diskCard(b));
 }
 
 // --- modals -----------------------------------------------------------------------
@@ -439,6 +710,7 @@ function hashParts() {
 
 async function render() {
   stopTimers();
+  closeHover();
   const { path, query } = hashParts();
   const main = document.getElementById("main");
   markNav(path);
@@ -695,13 +967,14 @@ async function pageOverview(main) {
     const stat = (label, value, note, href) => h("div", { class: "card stat" }, h("div", { class: "label" }, label),
       href ? h("a", { class: "value", href }, value) : h("div", { class: "value" }, value), h("div", { class: "note" }, note));
 
-    const sbTable = table(["Name", "Status", "Profile", "Template", "Project", "CPU", "Memory", "Expires"],
+    const sbTable = table(["Name", "Status", "Profile", "Template", "Project", "CPU", "Memory", "Disk", "Expires"],
       boxes.map((b) => h("tr", {},
         h("td", {}, h("a", { href: `#/sandboxes/${b.name}` }, b.name)),
         h("td", {}, statusPill(b.status)), h("td", {}, profilePill(b.profile)),
         h("td", {}, b.template), h("td", {}, b.project || h("span", { class: "dim" }, "–")),
-        h("td", {}, b.status === "running" ? meter(b.cpu) : h("span", { class: "dim" }, "–")),
-        h("td", {}, b.status === "running" && b.maxmem ? meter(b.mem / b.maxmem, bytes(b.mem)) : h("span", { class: "dim" }, "–")),
+        h("td", {}, cpuMeter(b)),
+        h("td", {}, memMeter(b)),
+        h("td", {}, diskMeter(b)),
         h("td", {}, expiryText(b)))), { empty: h("div", {}, "No sandbox yet. ", h("a", { href: "#/new" }, "Make one")) });
 
     const checks = h("div", { class: "checklist compact" }, (o.checks || []).map((ck) => h("div", { class: "item" },
@@ -730,7 +1003,7 @@ async function pageOverview(main) {
   };
   currentRefresh = draw;
   await draw();
-  every(10000, draw);
+  every(10000, () => hoverPop ? null : draw());
 }
 
 function expiryText(b) {
@@ -777,14 +1050,14 @@ async function pageSandboxes(main) {
     add(clear(body), card(null, table(
       ["Name", "Status", "Profile", "Template", "Project", "CPU", "Memory", "Disk", "Uptime", "Expires", ""],
       rows.map((b) => h("tr", {},
-        h("td", {}, h("a", { href: `#/sandboxes/${b.name}` }, h("b", {}, b.name)), h("div", { class: "small dim" }, `VM ${b.vmid}`)),
+        h("td", {}, h("a", { href: `#/sandboxes/${b.name}` }, h("b", {}, b.name)), h("div", { class: "small dim nowrap" }, `VM ${b.vmid}`)),
         h("td", {}, statusPill(b.status), b.lock ? [" ", pill(b.lock, "warn")] : null),
         h("td", {}, profilePill(b.profile)),
         h("td", {}, h("a", { href: `#/templates/${b.template}` }, b.template)),
         h("td", {}, b.project ? h("a", { href: `#/projects/${enc(b.project)}` }, b.project) : h("span", { class: "dim" }, "–")),
-        h("td", {}, b.status === "running" ? meter(b.cpu) : h("span", { class: "dim" }, "–")),
-        h("td", {}, b.status === "running" && b.maxmem ? meter(b.mem / b.maxmem, bytes(b.mem)) : h("span", { class: "dim" }, "–")),
-        h("td", { class: "nowrap" }, bytes(b.maxdisk)),
+        h("td", {}, cpuMeter(b)),
+        h("td", {}, memMeter(b)),
+        h("td", {}, diskMeter(b)),
         h("td", { class: "nowrap" }, b.status === "running" ? duration(b.uptime) : "–"),
         h("td", {}, expiryText(b)),
         h("td", { class: "right" }, sandboxMenu(b, drawData)))),
@@ -792,8 +1065,8 @@ async function pageSandboxes(main) {
     { flush: true }));
   };
   const drawData = async () => {
-    // A redraw would close a menu that the user has open.
-    if (document.querySelector(".menu-list:not([hidden])")) return;
+    // A redraw would close a menu or a hover card that the user has open.
+    if (document.querySelector(".menu-list:not([hidden])") || hoverPop) return;
     try { data = await GET("/api/sandboxes"); setCount("sandboxes", data.sandboxes.length); drawTable(); }
     catch (e) { add(clear(body), errorBox(e)); }
   };
@@ -935,6 +1208,7 @@ function sbOverview(el, d, reload) {
     ["Expires", h("span", { class: "row", style: "gap:8px" }, expiryText(b), btn("Change", () => expiryDialog(b, reload), { class: "small ghost" }))],
     ["VM", `${b.vmid} on node ${b.node}`],
     ["Size", `${conf.cores || "?"} cores · ${conf.memory ? bytes(conf.memory * 1048576) : "?"} memory · ${disk ? disk[1] : "?"} disk`],
+    b.status === "running" ? ["Disk use", diskMeter(b, (g, f) => `${bytes(g.used)} of ${bytes(g.total)} (${pct(f)})`)] : null,
     ["Uptime", b.status === "running" ? duration(cur.uptime ?? b.uptime) : "–"],
     ["HTTPS", b.https ? pill("certificate from mkcert", "ok") : pill("http only", "warn")],
     conf.hostpci0 ? ["GPU", pill("attached", "info")] : null,
@@ -948,7 +1222,7 @@ function sbOverview(el, d, reload) {
   const lastOf = (a) => [...a].reverse().find((v) => v !== null && v !== undefined);
   const metrics = rrd.length ? h("div", { class: "grid cols-2" },
     chart("CPU", pct(lastOf(cpu)), spark([cpu], { max: 1 })),
-    chart("Memory", bytes(lastOf(mem)), spark([mem], { max: (rrd.find((p) => p.maxmem) || {}).maxmem })),
+    memChart(b, mem, (rrd.find((p) => p.maxmem) || {}).maxmem, lastOf(mem)),
     chart("Network in / out", `${bytes(lastOf(nin))}/s · ${bytes(lastOf(nout))}/s`, spark([nin, nout])),
     chart("Disk read / write", `${bytes(lastOf(dr))}/s · ${bytes(lastOf(dw))}/s`, spark([dr, dw])))
     : h("div", { class: "empty" }, d.errors.rrd || "No data yet.");
@@ -961,6 +1235,16 @@ function sbOverview(el, d, reload) {
   add(el, h("div", { class: "grid", style: "grid-template-columns:minmax(0,1fr) minmax(0,1fr)" },
     card("Facts", facts),
     h("div", {}, card("The last hour", metrics), card("Reach it", reach))));
+}
+
+// Proxmox keeps the history of its own figure only, and that figure counts the
+// cache as used. The chart therefore names the guest's figure, and says what
+// the line is.
+function memChart(b, mem, max, last) {
+  const g = b.mem_guest;
+  const c = chart("Memory", g ? `${bytes(g.used)} in use` : bytes(last), spark([mem], { max }));
+  if (g) add(c, h("div", { class: "small muted" }, `The line is the Proxmox figure, with the cache: ${bytes(last)} now.`));
+  return c;
 }
 
 function expiryDialog(b, after) {
@@ -1013,6 +1297,13 @@ async function sbPorts(el, b) {
 async function sbSystem(el, b) {
   add(el, loading());
   let s;
+  // The memory card streams while the tab is open; a new page stops it (stopTimers).
+  const memBody = h("div", {}, asking()), memLive = h("span", { class: "live" });
+  const startMem = () => timers.push(listen(`/api/sandboxes/${enc(b.name)}/memory`, memBody, (m) => memView(m, b),
+    { live: memLive, again: h("button", { class: "linkbtn", type: "button", onclick: startMem }, "Start it again") }));
+  startMem();   // at the same time as the system read
+  const diskBody = h("div");
+  loadDisk(b, diskBody);
   try { s = await GET(`/api/sandboxes/${b.name}/system`); } catch (e) { add(clear(el), errorBox(e)); return; }
   const sec = s.sections;
   const mem = (sec.memory || "").split(/\s+/);
@@ -1027,6 +1318,8 @@ async function sbSystem(el, b) {
       ["Recipe", sec.recipe ? h("span", { class: "mono small" }, sec.recipe) : "–"],
     ])),
     card("Template", sec.template ? h("pre", { class: "code" }, sec.template) : h("div", { class: "dim" }, "no /etc/sbx/template"))),
+  card(["What uses the memory", memLive], memBody, { class: "mt" }),
+  card("What uses the disk", diskBody, { class: "mt" }),
   card("Repositories in ~/code", table(["Repository", "Branch", "#Changed files", "Last commit"], s.repos.map((r) => h("tr", {},
     h("td", {}, h("b", {}, r.name)), h("td", { class: "mono" }, r.branch),
     h("td", { class: "num" }, r.changed ? pill(String(r.changed), "warn") : "0"), h("td", { class: "mono small" }, r.last))),

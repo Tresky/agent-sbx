@@ -267,6 +267,166 @@ class PortalTest(unittest.TestCase):
         self.assertEqual((go["status"], go["advice"]), ("older", '[go]\nversion = "1.27.4"'))
         self.assertTrue((self.home / "portal" / "upgrades.json").exists())
 
+    # --- the memory of a sandbox ---
+    def memory_runner(self, output):
+        sent = []
+
+        def responder(argv, data):
+            self.commands.append(list(argv))
+            if argv and argv[0] == "ssh":
+                sent.append((argv[-1], data))
+                return output
+            return Result(44) if argv[:2] == ["security", "find-generic-password"] else ""
+        return Runner(responder=responder), sent
+
+    def test_memory_streams_guesttop_from_the_sandbox_and_checks_each_reading(self):
+        from sbxlib import guesttop
+        reply = {"total": 8 << 30, "available": 5 << 30, "free": 1 << 30, "cache": 2 << 30, "shmem": 0,
+                 "swap_total": 0, "swap_free": 0, "pss": True,
+                 "pressure": {"some": {"avg10": 2.5, "avg60": 1.0}, "full": {"avg10": "x", "avg60": 500}},
+                 "rest": {"groups": 4, "bytes": 1000},
+                 "items": [{"kind": "program", "name": "claude", "detail": "", "bytes": 1 << 30, "count": 2,
+                            "estimated": False},
+                           {"kind": "container", "name": "db" * 100, "detail": "postgres", "bytes": 5 << 20,
+                            "count": 3, "estimated": "yes"},
+                           {"kind": "program", "name": "bad", "bytes": -1},
+                           "not an item"] + [{"name": f"p{i}", "bytes": i} for i in range(20)]}
+        later = dict(reply, total=9 << 30)
+        self.ctx.runner, sent = self.memory_runner("a line from .bashrc\n" + json.dumps(reply) + "\n"
+                                                   + json.dumps(later) + "\n")
+        resp, events = self.read_events("/api/sandboxes/lab/memory")
+        self.assertEqual(resp.status, 200)
+        body, second, end = events
+        self.assertEqual((second["total"], end), (9 << 30, {"end": True}))
+        ((command, data),) = sent
+        self.assertIn('sudo -n python3 -c "$S" mem 2 300', command)
+        self.assertIn('exec python3 -c "$S" mem 2 300', command)     # the fallback without sudo
+        self.assertEqual(data, Path(guesttop.__file__).read_bytes())
+        self.assertEqual(len(body["items"]), 10)
+        claude, db = body["items"][:2]
+        self.assertEqual((claude["name"], claude["count"], claude["bytes"]), ("claude", 2, 1 << 30))
+        self.assertEqual((db["kind"], len(db["name"]), db["estimated"]), ("container", 80, False))
+        self.assertNotIn("bad", [i["name"] for i in body["items"]])
+        self.assertEqual(body["pressure"], {"some": {"avg10": 2.5, "avg60": 1.0}, "full": {}})
+        self.assertEqual((body["total"], body["rest"]), (8 << 30, {"groups": 4, "bytes": 1000}))
+
+    def test_the_sandbox_rows_carry_the_guest_figures_without_the_cache(self):
+        meminfo = ("MemTotal: 4000000 kB\nMemAvailable: 3000000 kB\nCached: 2000000 kB\n"
+                   "==sbx:df\n64000000000 27000000000 34000000000\n")
+        self.ctx.runner, sent = self.memory_runner(meminfo)
+        status, body, _ = self.request("GET", "/api/sandboxes")
+        self.assertEqual(status, 200, body)
+        (row,) = body["sandboxes"]
+        self.assertEqual(row["mem_guest"], {"total": 4_000_000 * 1024, "used": 1_000_000 * 1024,
+                                            "cache": 2_000_000 * 1024})
+        self.assertEqual(row["mem"], 1 << 30)       # the Proxmox figure stays as it is
+        self.assertEqual(row["disk_guest"], {"total": 64_000_000_000, "used": 27_000_000_000,
+                                             "avail": 34_000_000_000})
+        from sbxlib.portal import gueststats
+        self.assertEqual(sent[0][0], gueststats.COMMAND)
+
+    def read_events(self, path):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", path, headers={"Host": f"127.0.0.1:{self.port}",
+                                           "Cookie": f"sbx_portal_{self.port}={TOKEN}"})
+        resp = conn.getresponse()
+        text = resp.read().decode()
+        conn.close()
+        return resp, [json.loads(l[6:]) for l in text.split("\n") if l.startswith("data: ")]
+
+    def test_cpu_streams_each_reading_and_then_the_end(self):
+        from sbxlib import guesttop
+        good = {"ncpu": 8, "split": {"user": 0.25, "system": 0.05, "iowait": 0.0, "steal": 0.0, "idle": 0.7},
+                "load": [2.1, 1.8, 1.2], "pressure": {"some": {"avg10": 3.0, "avg60": 1.0}},
+                "rest": {"groups": 3, "share": 0.01},
+                "items": [{"kind": "program", "name": "node vite", "share": 0.2, "count": 1},
+                          {"kind": "program", "name": "too big", "share": 1.5}]}
+        out = json.dumps(good) + "\nnot json\n" + json.dumps(dict(good, ncpu=4)) + "\n"
+        self.ctx.runner, sent = self.memory_runner(out)
+        resp, events = self.read_events("/api/sandboxes/lab/cpu")
+        self.assertEqual(resp.status, 200)
+        self.assertTrue(resp.getheader("Content-Type").startswith("text/event-stream"))
+        self.assertEqual(len(events), 3)
+        first, second, end = events
+        self.assertEqual(([i["name"] for i in first["items"]], first["ncpu"], second["ncpu"]), (["node vite"], 8, 4))
+        self.assertEqual((first["split"]["user"], first["load"]), (0.25, [2.1, 1.8, 1.2]))
+        self.assertEqual(end, {"end": True})
+        ((command, data),) = sent
+        self.assertNotIn("sudo", command)       # /proc/<pid>/stat needs no root
+        self.assertIn("cpu 1 300", command)
+        self.assertEqual(data, Path(guesttop.__file__).read_bytes())
+
+    def test_cpu_without_a_reading_sends_an_error(self):
+        self.ctx.runner, _ = self.memory_runner("Traceback (most recent call last):\n")
+        _, events = self.read_events("/api/sandboxes/lab/cpu")
+        (event,) = events
+        self.assertIn("did not report its CPU", event["error"])
+
+    def test_cpu_stops_the_ssh_process_when_the_page_goes_away(self):
+        closed = threading.Event()
+
+        class Endless(Runner):
+            def lines(self, argv, *, input=None):
+                def gen():
+                    while not closed.is_set():
+                        yield json.dumps({"ncpu": 2, "items": [], "split": {}, "rest": {}}) + "\n"
+                        time.sleep(0.05)
+                from sbxlib.run import Lines
+                return Lines(gen(), closed.set)
+
+        self.ctx.runner = Endless(responder=lambda argv, data: "")
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        conn.request("GET", "/api/sandboxes/lab/cpu", headers={"Host": f"127.0.0.1:{self.port}",
+                                                                "Cookie": f"sbx_portal_{self.port}={TOKEN}"})
+        resp = conn.getresponse()
+        self.assertTrue(resp.fp.readline().startswith(b"data: "))
+        resp.close()            # the page goes away
+        conn.close()
+        self.assertTrue(closed.wait(5), "the stream did not stop")
+
+    DISK = {"total": 64 << 30, "used": 27 << 30, "avail": 34 << 30, "scanned": 26 << 30, "complete": True,
+            "seconds": 3.2, "rest": {"count": 30, "bytes": 1 << 30},
+            "items": [{"kind": "dir", "path": "/var/lib/docker", "bytes": 12 << 30},
+                      {"kind": "files", "path": "~/code", "bytes": 1 << 20},
+                      {"kind": "weird", "path": "x" * 400, "bytes": 5},
+                      {"kind": "dir", "path": "/bad", "bytes": -1}],
+            "docker": [{"type": "Build Cache", "count": 40, "active": 0, "bytes": 3 << 30, "reclaimable": 3 << 30},
+                       "not a row"]}
+
+    def test_disk_scans_once_and_keeps_the_scan(self):
+        self.ctx.runner, sent = self.memory_runner(json.dumps(self.DISK) + "\n")
+        status, body, _ = self.request("GET", "/api/sandboxes/lab/disk")
+        self.assertEqual(status, 200, body)
+        self.assertEqual([i["path"] for i in body["items"]], ["/var/lib/docker", "~/code", "x" * 300])
+        self.assertEqual((body["items"][2]["kind"], body["docker"][0]["reclaimable"]), ("dir", 3 << 30))
+        self.assertEqual(len(body["docker"]), 1)
+        ((command, data),) = sent
+        self.assertIn('sudo -n python3 -c "$S" disk', command)
+        # Again, and "measure again" at once: the same scan, no new one.
+        self.request("GET", "/api/sandboxes/lab/disk")
+        status, again, _ = self.request("GET", "/api/sandboxes/lab/disk?fresh=1")
+        self.assertEqual((len(sent), again["measured"]), (1, body["measured"]))
+        # An old scan is measured again.
+        when, scan = self.ctx.disk_scans["sbx-lab"]
+        self.ctx.disk_scans["sbx-lab"] = (when - 60, scan)
+        self.request("GET", "/api/sandboxes/lab/disk?fresh=1")
+        self.assertEqual(len(sent), 2)
+
+    def test_disk_errors(self):
+        self.ctx.runner, _ = self.memory_runner(json.dumps({"error": "the scan of the disk took more than 150 s"}))
+        status, body, _ = self.request("GET", "/api/sandboxes/lab/disk")
+        self.assertEqual((status, body["error"]), (502, "the scan of the disk took more than 150 s"))
+        self.ctx.runner, _ = self.memory_runner("Traceback\n")
+        status, body, _ = self.request("GET", "/api/sandboxes/lab/disk")
+        self.assertEqual(status, 502)
+        self.assertIn("did not report its disk", body["error"])
+
+    def test_memory_without_a_reading_sends_an_error(self):
+        self.ctx.runner, _ = self.memory_runner("Traceback (most recent call last):\n")
+        _, events = self.read_events("/api/sandboxes/lab/memory")
+        (event,) = events
+        self.assertIn("did not report its memory", event["error"])
+
     # --- the Previews page ---
     def set_up_previews(self):
         """Previews set up, against an in-memory Cloudflare with one published
