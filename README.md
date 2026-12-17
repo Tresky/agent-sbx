@@ -9,6 +9,11 @@ open https://sbx-myapp.sbx.internal:3000
 sbx rm myapp
 ```
 
+The recipe of this project asks for one input, `rails-master-key`. An agent
+sandbox, the default profile, gets an input only when you name it: `--with`
+sends it, and `--without` withholds it. Each input needs one of the two.
+`sbx inputs <project>` lists the inputs.
+
 Every sandbox appears in your herdr sidebar as it comes up, and leaves it
 when it is removed. For Rex, sbx prints the address to add in the Rex app.
 
@@ -24,6 +29,10 @@ ln -s "$PWD/bin/sbx" "$(brew --prefix 2>/dev/null || echo /usr/local)/bin/sbx"
 sbx setup                  # reads your host, writes host/local.conf, runs each setup step
 sbx doctor --isolation     # proves the setup, with one probe sandbox per profile
 ```
+
+On a second Mac, for a host that is set up already, run
+`sbx setup --local-only` in place of `sbx setup`. It does not change the host.
+[docs/setup.md](docs/setup.md#a-second-mac) has the details.
 
 [docs/getting-started.md](docs/getting-started.md) goes on from there, step by
 step with a check each: an agent sandbox of your project with Claude Code
@@ -111,23 +120,37 @@ mechanism, with more diagrams.
     sidecar holds its git and Claude tokens; the VM gets placeholders. Secrets
     go in only when you name them. A `clean` snapshot is made after setup.
   - `personal`: LAN access, SSH agent forward for git.
-- No expiry by default. `--ttl DAYS` gives a sandbox an expiry, and `sbx gc`
-  removes an expired sandbox.
+- No expiry by default. `--ttl DAYS` gives a sandbox an expiry, `sbx extend`
+  changes or removes it, and `sbx gc` removes an expired sandbox.
+- Snapshots of a sandbox and its sidecar together, and a rollback to one
+  (`sbx snap`, `sbx rollback`). With `--ram`, a rollback resumes them as they
+  were.
+- A second copy of a running agent sandbox: its disk as it is now, a new
+  sidecar and new credentials (`sbx fork`).
+- A sandbox with no project, for several repositories: you give it named git
+  tokens and the repositories to clone (`--git` and `--repo` on `sbx new`).
+- A `~/share` folder in each sandbox, which your browser opens on port 7777
+  (`sbx files`). In the sandbox, `sbx-share` puts a page, an image or a report
+  there.
+- New sbx files in a running sandbox, with no new sandbox (`sbx update`).
+- The host's GPU for one sandbox at a time (`--gpu` on `sbx new`, `sbx gpu`).
 - Previews of an agent sandbox's app at a public hostname, behind Cloudflare
   Access (`sbx publish`).
 - Claude Code Remote Control in a sandbox, and sandboxes that start with the
   host and resume their Claude sessions (`sbx autostart`).
 - One recipe for each project, kept in that project's repository.
+- A portal on your Mac that does all of this in a web page (`sbx web`).
 
 ## The parts
 
 | Directory | Runs on | Purpose |
 |---|---|---|
-| `bin/sbx`, `sbxlib/` | your Mac | the command line tool |
-| `host/` | the Proxmox host | makes the bridges, the gateway, the template, and the scoped API token. `host/local.conf` holds your values |
+| `bin/sbx`, `sbxlib/` | your Mac | the command line tool, and the portal (`sbxlib/portal/`) |
+| `host/` | the Proxmox host | makes the bridges, the gateway, the templates (the sidecar template too), and the scoped API token. `host/local.conf` holds your values |
 | `gw/` | the gateway container | dnsmasq, the nftables guard, Tailscale |
 | `sidecar/` | the sidecar of each agent sandbox | the credential proxy, the port policy, the preview tunnel |
-| `template/` | the template VMs | the core build, the components (`template/components/`), and the `sbx-mirror` service |
+| `template/` | the template VMs | the core build and the components (`template/components/`) |
+| `template/files/` | each sandbox | the runtime layer that `sbx new` and `sbx update` write: the port mirror, `sbx-files`, `sbx-share`, the notes for Claude Code |
 | `templates/` | your Mac and the host | the template definitions: one per kind of project |
 | `tailscale/` | the Tailscale admin console | the policy that the design needs |
 | `examples/` | a project repository | recipes and manifests to copy |
@@ -156,6 +179,9 @@ sbx                          the basic usage on one screen (also: sbx guide)
 sbx new <name>               make a sandbox (--profile, --project, --with, ...)
 sbx list                     every sandbox
 sbx ssh <name>               a shell in it
+sbx files <name>             its ~/share folder, in the browser
+sbx snap <name> [label]      a snapshot of it and its sidecar (sbx rollback goes back)
+sbx update <name>            the newest sbx files, into it
 sbx publish <name> <port>    a preview behind Cloudflare Access
 sbx autostart <name>         start at host boot, resume its Claude sessions
 sbx rm <name>                destroy it
